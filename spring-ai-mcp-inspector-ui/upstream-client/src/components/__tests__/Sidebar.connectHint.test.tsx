@@ -134,7 +134,8 @@ describe("Sidebar transport-switch hint", () => {
     expect(screen.getByTestId("switch-to-sse-button")).toBeInTheDocument();
     // The classified failure still shows: the hint only augments it.
     const alert = screen.getByRole("alert");
-    expect(alert).toHaveTextContent("404 from upstream");
+    expect(alert).toHaveTextContent("Server responded 404: check the URL path");
+    expect(alert).not.toHaveTextContent("404 from upstream");
   });
 
   it("calls onSwitchToSse when the Switch to SSE button is clicked", () => {
