@@ -408,4 +408,120 @@ class ProxySessionTests {
 
 	}
 
+	@Nested
+	@DisplayName("tryConsumeAnswerFrame()")
+	class ConsumeAnswerFrame {
+
+		@Test
+		@Story("Replayed answer consumption")
+		@Severity(SeverityLevel.CRITICAL)
+		@Description("the first awaiter consumes a frame once; a second consumer of the same frame is refused")
+		void tryConsumeAnswerFrame_firstConsumerWins_repeatedConsumerRefused() {
+			// given
+			final ProxySession session = newSession();
+			final JsonNode answer = ProxySessionTests.this.mapper.createObjectNode().put("id", 1);
+
+			// when / then
+			assertThat(session.tryConsumeAnswerFrame(answer)).isTrue();
+			assertThat(session.tryConsumeAnswerFrame(answer)).isFalse();
+		}
+
+		@Test
+		@Story("Replayed answer consumption")
+		@Severity(SeverityLevel.CRITICAL)
+		@Description("a structurally identical but distinct frame instance stays consumable")
+		void tryConsumeAnswerFrame_distinctInstanceStaysConsumable() {
+			// given
+			final ProxySession session = newSession();
+			final JsonNode first = ProxySessionTests.this.mapper.createObjectNode().put("id", 1);
+			final JsonNode second = ProxySessionTests.this.mapper.createObjectNode().put("id", 1);
+
+			// when / then: identity, not structural equality, decides
+			assertThat(session.tryConsumeAnswerFrame(first)).isTrue();
+			assertThat(session.tryConsumeAnswerFrame(second)).isTrue();
+		}
+
+		@Test
+		@Story("Replayed answer consumption")
+		@Severity(SeverityLevel.NORMAL)
+		@Description("the consumed set is FIFO-bounded: the oldest entry becomes consumable again once "
+				+ "evicted, the newest stays consumed")
+		void tryConsumeAnswerFrame_fifoEviction_boundsMemory() {
+			// given
+			final ProxySession session = newSession();
+			final JsonNode oldest = ProxySessionTests.this.mapper.createObjectNode().put("i", 0);
+			assertThat(session.tryConsumeAnswerFrame(oldest)).isTrue();
+
+			// when: overflow the bounded set
+			JsonNode newest = null;
+			for (int i = 1; i <= ProxySession.REPLAY_BUFFER_LIMIT; i++) {
+				newest = ProxySessionTests.this.mapper.createObjectNode().put("i", i);
+				assertThat(session.tryConsumeAnswerFrame(newest)).isTrue();
+			}
+
+			// then: the oldest entry was evicted (consumable again), the newest was not
+			assertThat(session.tryConsumeAnswerFrame(oldest)).as("oldest entry evicted").isTrue();
+			assertThat(session.tryConsumeAnswerFrame(newest)).as("newest entry still consumed").isFalse();
+		}
+
+		@Test
+		@Story("Replayed answer consumption")
+		@Severity(SeverityLevel.NORMAL)
+		@Description("closing the session clears the consumed answers")
+		void tryConsumeAnswerFrame_clearedOnClose() {
+			// given
+			final ProxySession session = newSession();
+			final JsonNode answer = ProxySessionTests.this.mapper.createObjectNode().put("id", 1);
+			assertThat(session.tryConsumeAnswerFrame(answer)).isTrue();
+
+			// when
+			session.close();
+
+			// then
+			assertThat(session.tryConsumeAnswerFrame(answer)).isTrue();
+		}
+
+		@Test
+		@Story("Replayed answer consumption")
+		@Severity(SeverityLevel.NORMAL)
+		@Description("the consumed set holds at most the replay-limit entries: every frame still inside the "
+				+ "replay window is never consumed twice, and a frame already out of the window is consumable again")
+		void tryConsumeAnswerFrame_consumedSetBoundedByReplayLimit() {
+			// given: a session whose targetToBrowser sink is built with the shared replay
+			// limit, exactly as both proxy stacks build it
+			final int limit = ProxySession.REPLAY_BUFFER_LIMIT;
+			final int total = limit + 64;
+			final Sinks.Many<JsonNode> targetToBrowser = Sinks.many().replay().limit(limit);
+			final McpClientTransport transport = mock(McpClientTransport.class);
+			given(transport.closeGracefully()).willReturn(Mono.empty());
+			final ProxySession session = new ProxySession("s-replay-bound", transport,
+					Sinks.many().unicast().onBackpressureBuffer(), targetToBrowser);
+			final List<JsonNode> frames = new ArrayList<>(total);
+			for (int i = 0; i < total; i++) {
+				final JsonNode frame = ProxySessionTests.this.mapper.createObjectNode().put("i", i);
+				frames.add(frame);
+				assertThat(targetToBrowser.tryEmitNext(frame).isSuccess()).as("frame %d emitted", i).isTrue();
+			}
+
+			// when: a POST awaiter consumes every buffered frame, oldest first
+			for (final JsonNode frame : frames) {
+				assertThat(session.tryConsumeAnswerFrame(frame)).isTrue();
+			}
+
+			// then: every frame still inside the replay window is never consumed twice
+			for (int i = total - limit; i < total; i++) {
+				assertThat(session.tryConsumeAnswerFrame(frames.get(i)))
+					.as("frame %d is still inside the replay window", i)
+					.isFalse();
+			}
+			// and the consumed set held at most the replay-limit entries: the frame that
+			// already left the window was evicted and is consumable again
+			assertThat(session.tryConsumeAnswerFrame(frames.get(0)))
+				.as("a frame out of the replay window must have been evicted from the consumed set")
+				.isTrue();
+			session.close();
+		}
+
+	}
+
 }
