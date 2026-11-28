@@ -468,10 +468,10 @@ export function humanReadableReason(reason: ConnectFailureReason): string {
 // alert and the timeline entry so a future i18n pass picks them up together.
 // No em dashes anywhere in the copy.
 export const CONNECT_HINT_STRONG_TEXT =
-  "This server appears to serve the legacy SSE transport only. For Spring AI servers set `spring.ai.mcp.server.protocol=STREAMABLE`, or connect with the SSE transport.";
+  "This server appears to serve the legacy SSE transport only. For Spring AI servers set `spring.ai.mcp.server.protocol=STREAMABLE`.";
 
 export const CONNECT_HINT_WEAK_TEXT =
-  "If this is a Spring AI server, its SSE transport may be active instead: try Transport Type SSE or set `spring.ai.mcp.server.protocol=STREAMABLE` on the server (#250).";
+  "If this is a Spring AI server, its SSE transport may be active instead: set `spring.ai.mcp.server.protocol=STREAMABLE` on the server (#250).";
 
 export const CONNECT_HINT_UPSTREAM_REF_LABEL = "spring-projects/spring-ai#7207";
 export const CONNECT_HINT_UPSTREAM_REF_URL =
@@ -479,32 +479,6 @@ export const CONNECT_HINT_UPSTREAM_REF_URL =
 export const CONNECT_HINT_LOCAL_REF_LABEL = "#250";
 export const CONNECT_HINT_LOCAL_REF_URL =
   "https://github.com/a-simeshin/spring-ai-mcp-inspector/issues/250";
-
-/**
- * [spring-ai-mcp-inspector PATCH] Rewrites ONLY the path of a URL string to
- * the probe-proven path (issue #250, owner rework on PR #436): the main
- * Spring AI scenario types the Streamable default path (/mcp) while the SSE
- * probe proves /sse alive, so the Switch to SSE button must reconnect to
- * the path that actually answers. Scheme, host, port and query stay
- * untouched; a URL whose path is already the target (or one that does not
- * parse) comes back unchanged, which keeps the equal-path behaviour of the
- * first shipped switch (same URL, no rewrite).
- */
-export function rewriteUrlPathToProbePath(
-  url: string,
-  probePath: string,
-): string {
-  try {
-    const parsed = new URL(url);
-    if (parsed.pathname === probePath) {
-      return url;
-    }
-    parsed.pathname = probePath;
-    return parsed.toString();
-  } catch {
-    return url;
-  }
-}
 
 /**
  * Human-readable phase name shown in the timeout error banner.

@@ -49,21 +49,22 @@ import org.springframework.context.ConfigurableApplicationContext;
 
 import io.inspector.mcp.demo.DemoApplication;
 
-import static com.codeborne.selenide.Condition.exactValue;
+import static com.codeborne.selenide.Condition.exist;
 import static com.codeborne.selenide.Condition.text;
 import static com.codeborne.selenide.Condition.visible;
 import static com.codeborne.selenide.Selectors.byText;
 import static com.codeborne.selenide.Selenide.$;
-import static com.codeborne.selenide.Selenide.$$;
 import static com.codeborne.selenide.Selenide.open;
 
 /**
- * End-to-end Selenide test for the transport-switch hint (issue #250, upstream
+ * End-to-end Selenide test for the connect-failure hint (issue #250, upstream
  * spring-projects/spring-ai#7207): pointing the inspector at an SSE-only upstream with
  * the Streamable HTTP transport must surface the strong S1 hint verbatim inside the
- * connect-failure alert, and clicking "Switch to SSE" must flip the transport selector to
- * SSE and reconnect: against the same URL when its path already matches the probe path,
- * otherwise with only the URL field's path rewritten to the probe-proven path.
+ * connect-failure alert (directing the developer to Streamable HTTP), and no transport
+ * switch may be offered: the legacy HTTP+SSE transport is deprecated (PR #436 owner
+ * rework). The test intentionally stays disconnected, so the MCP_CONNECT_FAILED timeline
+ * row (whose tab only mounts on a live session) is pinned by TimelineTab.test.tsx instead
+ * of this E2E.
  *
  * <p>
  * The upstream is the shared {@link E2eSseMcpStub} (JDK {@code HttpServer}): it serves
@@ -91,7 +92,7 @@ class ConnectHintSseOnlyIT {
 	 * as a whole string on purpose: wording drift must fail this test, not an eyeball
 	 * review.
 	 */
-	private static final String STRONG_HINT_TEXT = "This server appears to serve the legacy SSE transport only. For Spring AI servers set `spring.ai.mcp.server.protocol=STREAMABLE`, or connect with the SSE transport.";
+	private static final String STRONG_HINT_TEXT = "This server appears to serve the legacy SSE transport only. For Spring AI servers set `spring.ai.mcp.server.protocol=STREAMABLE`.";
 
 	private ConfigurableApplicationContext app;
 
@@ -194,15 +195,15 @@ class ConnectHintSseOnlyIT {
 	}
 
 	// =====================================================================
-	// The transport-switch hint scenario (issue #250).
+	// The connect-failure hint scenario (issue #250).
 	// =====================================================================
 
 	@Test
 	@Story("Connect hint")
 	@Severity(SeverityLevel.CRITICAL)
-	@Description("Streamable connect to an SSE-only stub shows the verbatim S1 hint; clicking Switch to SSE reconnects over SSE; the timeline records the failed connect.")
-	@DisplayName("connectToSseOnlyStub - verbatim hint, switch button reconnects, timeline entry")
-	void connectToSseOnlyStub_showsHint_switchesToSse_andRecordsTimeline() throws IOException {
+	@Description("Streamable connect to an SSE-only stub shows the verbatim S1 hint; no transport switch is offered.")
+	@DisplayName("connectToSseOnlyStub - verbatim hint, no switch affordance")
+	void connectToSseOnlyStub_showsHint_andRecordsTimeline() throws IOException {
 		// The stub serves SSE at GET /sse; POST /sse (and any other path than /sse and
 		// /message) fails, which is the streamable-connect failure the hint exists for.
 		try (final E2eSseMcpStub stub = new E2eSseMcpStub("{\"tools\":{}}")) {
@@ -221,82 +222,14 @@ class ConnectHintSseOnlyIT {
 			connectButton().click();
 
 			// then - the alert renders the strong hint verbatim, with the upstream
-			// refs links and the Switch to SSE button.
+			// refs links, and no switch affordance exists: the deprecated legacy
+			// transport is only named for the backend fix to address.
 			alert().shouldBe(visible, Duration.ofSeconds(30));
 			alert().shouldHave(text("Failed to connect to the MCP server"));
 			alert().shouldHave(text(STRONG_HINT_TEXT));
 			$("[data-testid=connect-hint-strong]").shouldBe(visible).shouldHave(text(STRONG_HINT_TEXT));
-			$("[data-testid=switch-to-sse-button]").shouldBe(visible).shouldHave(text("Switch to SSE"));
+			$("[data-testid=switch-to-sse-button]").shouldNot(exist);
 
-			// when - Switch to SSE flips the transport selector to SSE and reconnects
-			// with the same URL; the proxy opens its SSE branch against the stub and
-			// the handshake completes.
-			$("[data-testid=switch-to-sse-button]").click();
-
-			// then - the connected branch mounts the Restart/Reconnect button; the URL
-			// field still carries the exact URL the user typed byte for byte: its
-			// path already matches the probe path, so the rewrite is a no-op.
-			$("[data-testid=connect-button]").shouldBe(visible, Duration.ofSeconds(30));
-			sidebar().$(byText("Disconnect")).shouldBe(visible);
-			$("#sse-url-input").shouldHave(exactValue(stub.sseUrl()));
-
-			// and - the timeline records the failed connect attempt with the reason
-			// and the hint text, no button, plain text only.
-			$("[data-testid=tab-trigger-timeline]").shouldBe(visible).click();
-			$("[data-testid=tab-content-timeline]").shouldBe(visible, Duration.ofSeconds(10));
-			$$("[data-testid=timeline-row]").findBy(text("MCP connect failed"))
-				.shouldBe(visible, Duration.ofSeconds(15))
-				.shouldHave(text(STRONG_HINT_TEXT));
-		}
-	}
-
-	/**
-	 * The owner-rework case (PR #436 review, issue #250): the developer types the
-	 * Streamable default path {@code /mcp}, while this SSE-only stub serves legacy SSE on
-	 * {@code /sse}. The probe proves {@code /sse} alive, so the strong hint carries
-	 * {@code probePath=/sse}; clicking "Switch to SSE" must rewrite ONLY the path of the
-	 * URL field to the probe path (scheme, host, port and query stay) and reconnect over
-	 * SSE. The first test covers the equal-path case (typed URL already {@code /sse}: no
-	 * rewrite).
-	 */
-	@Test
-	@Story("Connect hint")
-	@Severity(SeverityLevel.CRITICAL)
-	@Description("Streamable connect typed against the default /mcp path of an SSE-only stub: Switch to SSE rewrites the URL field's path to the probe-proven /sse and the session comes up over SSE.")
-	@DisplayName("switchToSseWithWrongPath - URL path rewritten to the probe path, session up over SSE")
-	void switchToSseWithWrongPath_rewritesUrlPathToProbePath_andConnectsOverSse() throws IOException {
-		try (final E2eSseMcpStub stub = new E2eSseMcpStub("{\"tools\":{}}")) {
-			startApp();
-			open("/mcp-inspector/index.html");
-
-			// given - Streamable HTTP transport pointed at the Streamable default
-			// path /mcp, which this SSE-only stub does not serve: the connect POST
-			// fails upstream, the probe proves /sse alive, hint.probePath=/sse.
-			String typedUrl = stub.sseUrl().replace("/sse", "/mcp");
-			connectButton().shouldBe(visible, Duration.ofSeconds(15));
-			$("#transport-type-select").shouldBe(visible).click();
-			$("[data-testid=select-option-streamable-http]").shouldBe(visible).click();
-			$("#sse-url-input").shouldBe(visible);
-			setReactInputValue("#sse-url-input", typedUrl);
-
-			connectButton().click();
-
-			// then - the strong hint appears: the probe proved /sse alive even
-			// though the typed URL points at /mcp.
-			alert().shouldBe(visible, Duration.ofSeconds(30));
-			alert().shouldHave(text(STRONG_HINT_TEXT));
-			$("[data-testid=switch-to-sse-button]").shouldBe(visible);
-
-			// when - a real Selenide click on Switch to SSE: the handler rewrites
-			// only the path of the URL field to the probe path and reconnects.
-			$("[data-testid=switch-to-sse-button]").click();
-
-			// then - the URL field reads the stub's /sse URL and the session is
-			// up over SSE: this stub never answers a streamable POST on /mcp, so
-			// a session against <stub>/sse is the SSE path by construction.
-			$("#sse-url-input").shouldHave(exactValue(stub.sseUrl()));
-			$("[data-testid=connect-button]").shouldBe(visible, Duration.ofSeconds(30));
-			sidebar().$(byText("Disconnect")).shouldBe(visible);
 		}
 	}
 

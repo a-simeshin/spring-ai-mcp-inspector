@@ -1,8 +1,9 @@
-// [spring-ai-mcp-inspector PATCH] Transport-switch hint tests (issue #250):
-// the strong hint renders the verbatim S1 copy, the refs links and the
-// Switch-to-SSE button; the weak hint renders the S2 paragraph only; a
-// failure without a hint keeps the legacy alert untouched.
-import { fireEvent, render, screen } from "@testing-library/react";
+// [spring-ai-mcp-inspector PATCH] Connect-failure hint tests (issue #250):
+// the strong hint renders the verbatim S1 copy and the refs links; the
+// weak hint renders the S2 paragraph only; a failure without a hint keeps
+// the legacy alert untouched. No transport switch exists anywhere: the
+// legacy HTTP+SSE transport is deprecated (PR #436 owner rework).
+import { render, screen } from "@testing-library/react";
 import "@testing-library/jest-dom";
 import Sidebar from "../Sidebar";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -100,7 +101,6 @@ describe("Sidebar transport-switch hint", () => {
   > & {
     connectionError?: ConnectFailure | null;
     connectionStatus?: string;
-    onSwitchToSse?: () => void;
   };
   const renderSidebar = (props: SidebarTestProps = {}) =>
     render(
@@ -109,8 +109,8 @@ describe("Sidebar transport-switch hint", () => {
       </TooltipProvider>,
     );
 
-  it("renders the strong hint with the S1 copy, refs and switch button", () => {
-    renderSidebar({ connectionError: strongHintFailure, onSwitchToSse: jest.fn() });
+  it("renders the strong hint with the S1 copy and refs, no switch button", () => {
+    renderSidebar({ connectionError: strongHintFailure });
 
     const strong = screen.getByTestId("connect-hint-strong");
     expect(strong).toHaveTextContent(
@@ -131,23 +131,17 @@ describe("Sidebar transport-switch hint", () => {
       "href",
       "https://github.com/a-simeshin/spring-ai-mcp-inspector/issues/250",
     );
-    expect(screen.getByTestId("switch-to-sse-button")).toBeInTheDocument();
+    // The owner project rule (PR #436 rework): the deprecated legacy
+    // transport gets no switch affordance anywhere.
+    expect(
+      screen.queryByTestId("switch-to-sse-button"),
+    ).not.toBeInTheDocument();
     // The classified failure still shows: the hint only augments it.
     const alert = screen.getByRole("alert");
     expect(alert).toHaveTextContent("404 from upstream");
   });
 
-  it("calls onSwitchToSse when the Switch to SSE button is clicked", () => {
-    const onSwitchToSse = jest.fn();
-    renderSidebar({ connectionError: strongHintFailure, onSwitchToSse });
-
-    fireEvent.click(screen.getByTestId("switch-to-sse-button"));
-    expect(onSwitchToSse).toHaveBeenCalledTimes(1);
-    // The switch button must not double as a plain retry.
-    expect(baseProps.onConnect).not.toHaveBeenCalled();
-  });
-
-  it("renders the weak hint paragraph without links or a switch button", () => {
+  it("renders the weak hint paragraph without links", () => {
     renderSidebar({ connectionError: weakHintFailure });
 
     const weak = screen.getByTestId("connect-hint-weak");

@@ -18,7 +18,6 @@ import {
   Server,
   AlertTriangle,
   Lock,
-  ArrowRightLeft,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -124,10 +123,6 @@ interface SidebarProps {
   urlTouched: boolean;
   setUrlTouched: (touched: boolean) => void;
   onConnect: () => void;
-  // [spring-ai-mcp-inspector PATCH] Transport-switch hint (issue #250):
-  // flips the transport selector to SSE and reconnects with the same URL;
-  // owned by App so the reconnect runs after the selector switched.
-  onSwitchToSse?: () => void;
   onDisconnect: () => Promise<void>;
   onResetSession: () => void;
   logLevel: LoggingLevel;
@@ -276,7 +271,6 @@ const Sidebar = ({
   urlTouched,
   setUrlTouched,
   onConnect,
-  onSwitchToSse,
   onDisconnect,
   onResetSession,
   logLevel,
@@ -868,11 +862,12 @@ const Sidebar = ({
                     </>
                   )}
                 </p>
-                {/* [spring-ai-mcp-inspector PATCH] Transport-switch hint
-                    (issue #250): the strong hint adds the verbatim S1 copy,
-                    the upstream/local refs links and a Switch to SSE button;
-                    the weak hint adds the S2 paragraph only, without links or
-                    a button. A failure without a hint keeps the legacy alert
+                {/* [spring-ai-mcp-inspector PATCH] Connect-failure hint
+                    (issue #250): the strong hint adds the verbatim S1 copy
+                    and the upstream/local refs links; the weak hint adds the
+                    S2 paragraph only, without links. Both point away from the
+                    legacy transport (deprecated): no switch button exists.
+                    A failure without a hint keeps the legacy alert
                     byte-identical. */}
                 {connectionError.hint?.kind === "sse_only" && (
                   <div
@@ -900,16 +895,6 @@ const Sidebar = ({
                         {CONNECT_HINT_LOCAL_REF_LABEL}
                       </a>
                     </p>
-                    <Button
-                      data-testid="switch-to-sse-button"
-                      size="sm"
-                      variant="outline"
-                      className="w-full"
-                      onClick={onSwitchToSse}
-                    >
-                      <ArrowRightLeft className="w-4 h-4 mr-2" />
-                      Switch to SSE
-                    </Button>
                   </div>
                 )}
                 {connectionError.hint?.kind === "maybe_sse" && (
