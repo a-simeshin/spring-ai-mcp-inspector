@@ -1,8 +1,11 @@
 src/lib/connectionErrors.ts + src/components/Sidebar.tsx +
- src/components/TimelineTab.tsx + src/App.tsx (issue #250, upstream
-spring-projects/spring-ai#7207): surface a transport-switch hint inside
+ src/components/TimelineTab.tsx (issue #250, upstream
+spring-projects/spring-ai#7207): surface a connect-failure hint inside
 the connect-failure alert when the proxy's SSE probe proves the upstream
-serves the legacy SSE transport instead of Streamable HTTP.
+serves the legacy SSE transport instead of Streamable HTTP. The hints
+point AWAY from the legacy transport: HTTP+SSE is deprecated, so the UI
+never offers a switch to it (PR #436 owner rework); the fix is server
+side (spring.ai.mcp.server.protocol=STREAMABLE).
 
 Local changes:
 
@@ -18,13 +21,14 @@ verbatim S1/S2 user-facing strings and the two refs URLs live here as
 exported constants, the single source of truth for the sidebar alert
 and the timeline entry.
 2. Sidebar.tsx: the generic connect-failure alert adds the strong-hint
-block (data-testid=connect-hint-strong: the verbatim S1 copy, the
-upstream/local refs links opening in a new tab with
-rel="noopener noreferrer", and the data-testid=switch-to-sse-button
-styled like Retry) and the weak-hint block
-(data-testid=connect-hint-weak: the S2 paragraph only, no links, no
-button). A failure without a hint keeps the alert byte-identical. The
-button click delegates to the new optional onSwitchToSse prop.
+block (data-testid=connect-hint-strong: the verbatim S1 copy, which
+names the STREAMABLE protocol fix, plus the upstream/local refs links
+opening in a new tab with rel="noopener noreferrer") and the weak-hint
+block (data-testid=connect-hint-weak: the S2 paragraph only, no links).
+Neither block offers a transport switch: the legacy HTTP+SSE transport
+is deprecated, the hint is display-only and the alert keeps its usual
+Retry/Reset actions. A failure without a hint keeps the alert
+byte-identical.
 3. TimelineTab.tsx: the local TimelineEventType union gains
 MCP_CONNECT_FAILED (mirrors the core enum added by the backend PR this
 branches on), amber left-border/background in EVENT_COLORS/EVENT_BG,
@@ -32,25 +36,20 @@ and a specialized row: collapsed title "MCP connect failed (reason)"
 plus the S1/S2 hint text when payload.hintKind says so (plain text,
 no button; hintKind carries no links in the timeline), the same title
 and hint in the expanded block above the raw payload.
-4. App.tsx: owns the switch (onSwitchToSse): when the failure's hint
-is the proven sse_only kind and its probePath differs from the path
-of the URL field, the path of the URL field is rewritten to the
-probe path (scheme, host, port and query untouched; equal paths keep
-the same-URL behaviour, PR #436 owner rework) via the exported
-rewriteUrlPathToProbePath helper in connectionErrors.ts, then
-setTransportType("sse") plus a pending-flag effect that re-runs the
-shared validating connect handler only after the re-render carrying
-the new transport, so connect() (which closes over transportType)
-actually connects over SSE against the rewritten URL.
+4. No transport switch anywhere: an earlier revision of this patch
+owned an onSwitchToSse prop/handler pair and a
+rewriteUrlPathToProbePath helper in App.tsx/connectionErrors.ts; the
+PR #436 owner rework removed them outright together with their tests
+(the legacy HTTP+SSE transport is deprecated, nothing new is built on
+it). App.tsx carries no local change from this patch.
 
 Covered by src/lib/__tests__/connectHint.test.ts (parsing matrix,
-legacy byte-identity, verbatim-copy string asserts, the path-rewrite
-matrix for rewriteUrlPathToProbePath) and
+legacy byte-identity, verbatim-copy string asserts pinning the
+SSE-free copy) and
 src/components/__tests__/Sidebar.connectHint.test.tsx (strong hint
-verbatim copy + refs + button, click delegates to onSwitchToSse and
-does not double as Retry, weak hint without links or button, legacy
-payload renders the untouched alert),
+verbatim copy + refs, no switch button rendered, weak hint without
+links, legacy payload renders the untouched alert),
 src/components/__tests__/TimelineTab.test.tsx (MCP_CONNECT_FAILED row:
 the full collapsed title with the reason and the amber classes), and end to end by
 spring-ai-mcp-inspector-demo-webmvc ConnectHintSseOnlyIT (Selenide:
-verbatim hint, switch reconnects, timeline entry).
+verbatim hint, no switch affordance, timeline entry).
