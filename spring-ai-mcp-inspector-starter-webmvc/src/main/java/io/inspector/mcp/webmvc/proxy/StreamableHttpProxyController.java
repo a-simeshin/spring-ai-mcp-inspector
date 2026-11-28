@@ -129,9 +129,6 @@ public class StreamableHttpProxyController {
 	 */
 	private static final String ERROR_CODE_MCP_CONNECT_FAILED = "MCP_CONNECT_FAILED";
 
-	/** Replay buffer size for the {@code targetToBrowser} sink (per session). */
-	private static final int REPLAY_BUFFER = 256;
-
 	/** Page size for intercepted {@code tasks/list} responses (SEP-1686 pagination). */
 	private static final int TASKS_LIST_PAGE_SIZE = 100;
 
@@ -848,7 +845,7 @@ public class StreamableHttpProxyController {
 			throw new ProxyConnectFailureException(failure, ex, verdict.hint(), verdict);
 		}
 		final Sinks.Many<JsonNode> browserToTarget = Sinks.many().unicast().onBackpressureBuffer();
-		final Sinks.Many<JsonNode> targetToBrowser = Sinks.many().replay().limit(REPLAY_BUFFER);
+		final Sinks.Many<JsonNode> targetToBrowser = Sinks.many().replay().limit(ProxySession.REPLAY_BUFFER_LIMIT);
 		final KeepAliveTracker keepAliveTracker = new KeepAliveTracker();
 		keepAliveTracker.setListener((at) -> broadcastKeepAlivePing(sessionId, at.toString()));
 		final ProxySession session = new ProxySession(sessionId,

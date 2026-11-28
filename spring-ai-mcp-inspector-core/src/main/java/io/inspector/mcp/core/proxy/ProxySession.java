@@ -113,15 +113,16 @@ public final class ProxySession {
 	private static final Duration EMIT_SPIN_BUDGET = Duration.ofSeconds(1);
 
 	/**
-	 * Bound on the per-session set of upstream answer frames already handed to a
-	 * per-request POST awaiter (FIFO eviction). An entry only has to outlive its frame's
-	 * stay in the {@code targetToBrowser} replay buffer, because only buffered frames can
-	 * be offered to a later awaiter a second time. Both stacks build sessions with a
-	 * replay limit of 256 frames, far below this bound, so an evicted entry's frame is
-	 * guaranteed to be out of every replay window already and can never be stale-matched
+	 * Replay limit both stacks build the {@code targetToBrowser} sink with
+	 * ({@code Sinks.many().replay().limit(...)}): the WebMVC and WebFlux controllers
+	 * derive the sink's replay buffer from it, and the per-session consumed-answer set is
+	 * bounded by the same value. A consumed-answer entry only has to outlive its frame's
+	 * stay in the replay buffer, because only buffered frames can be offered to a later
+	 * awaiter a second time, so bounding the set by the same limit guarantees an evicted
+	 * entry's frame is out of every replay window already and can never be stale-matched
 	 * again.
 	 */
-	static final int CONSUMED_ANSWER_CAPACITY = 1024;
+	public static final int REPLAY_BUFFER_LIMIT = 256;
 
 	/** Web-app session identifier. Random UUID by default. */
 	private final String sessionId;
@@ -257,14 +258,15 @@ public final class ProxySession {
 	/**
 	 * Upstream answer frames already handed to a per-request POST awaiter, keyed by
 	 * identity (two structurally identical upstream answers must stay independently
-	 * consumable). FIFO-bounded, see {@link #CONSUMED_ANSWER_CAPACITY}.
+	 * consumable). FIFO-bounded by {@link #REPLAY_BUFFER_LIMIT}: an entry never outlives
+	 * its frame's stay in the replay buffer.
 	 */
 	private final Set<Object> consumedAnswerFrames = Collections
 		.newSetFromMap(Collections.synchronizedMap(new LinkedHashMap<>() {
 
 			@Override
 			protected boolean removeEldestEntry(final java.util.Map.Entry<Object, Boolean> eldest) {
-				return size() > CONSUMED_ANSWER_CAPACITY;
+				return size() > REPLAY_BUFFER_LIMIT;
 			}
 		}));
 

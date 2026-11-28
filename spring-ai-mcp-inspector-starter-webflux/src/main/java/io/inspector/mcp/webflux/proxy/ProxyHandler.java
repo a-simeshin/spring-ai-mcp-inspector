@@ -562,7 +562,9 @@ public class ProxyHandler {
 				// Streamable-HTTP path can attach while keeping this long-lived SSE
 				// subscriber working.
 				final Sinks.Many<JsonNode> browserToTarget = Sinks.many().unicast().onBackpressureBuffer();
-				final Sinks.Many<JsonNode> targetToBrowser = Sinks.many().replay().limit(256);
+				final Sinks.Many<JsonNode> targetToBrowser = Sinks.many()
+					.replay()
+					.limit(ProxySession.REPLAY_BUFFER_LIMIT);
 				final ProxySession session = new ProxySession(sessionId, target, browserToTarget, targetToBrowser,
 						authorizationRef);
 				// One-time bind: rejected reuse / foreign ids close the handoff (D4/D8).
@@ -663,7 +665,7 @@ public class ProxyHandler {
 		// Streamable-HTTP path can attach while keeping this long-lived SSE
 		// subscriber working.
 		final Sinks.Many<JsonNode> browserToTarget = Sinks.many().unicast().onBackpressureBuffer();
-		final Sinks.Many<JsonNode> targetToBrowser = Sinks.many().replay().limit(256);
+		final Sinks.Many<JsonNode> targetToBrowser = Sinks.many().replay().limit(ProxySession.REPLAY_BUFFER_LIMIT);
 		final KeepAliveTracker keepAliveTracker = new KeepAliveTracker();
 		final ProxySession session = new ProxySession(sessionId, trackKeepAlive(sessionId, keepAliveTracker, target),
 				browserToTarget, targetToBrowser, authorizationRef, keepAliveTracker);
@@ -1207,7 +1209,7 @@ public class ProxyHandler {
 			return connectFailureResponse(failure, verdict.hint());
 		}
 		final Sinks.Many<JsonNode> browserToTarget = Sinks.many().unicast().onBackpressureBuffer();
-		final Sinks.Many<JsonNode> targetToBrowser = Sinks.many().replay().limit(256);
+		final Sinks.Many<JsonNode> targetToBrowser = Sinks.many().replay().limit(ProxySession.REPLAY_BUFFER_LIMIT);
 		final KeepAliveTracker keepAliveTracker = new KeepAliveTracker();
 		final ProxySession session = new ProxySession(sessionId, trackKeepAlive(sessionId, keepAliveTracker, target),
 				browserToTarget, targetToBrowser, authorizationRef, keepAliveTracker);

@@ -454,7 +454,7 @@ class ProxySessionTests {
 
 			// when: overflow the bounded set
 			JsonNode newest = null;
-			for (int i = 1; i <= ProxySession.CONSUMED_ANSWER_CAPACITY; i++) {
+			for (int i = 1; i <= ProxySession.REPLAY_BUFFER_LIMIT; i++) {
 				newest = ProxySessionTests.this.mapper.createObjectNode().put("i", i);
 				assertThat(session.tryConsumeAnswerFrame(newest)).isTrue();
 			}
@@ -479,6 +479,47 @@ class ProxySessionTests {
 
 			// then
 			assertThat(session.tryConsumeAnswerFrame(answer)).isTrue();
+		}
+
+		@Test
+		@Story("Replayed answer consumption")
+		@Severity(SeverityLevel.NORMAL)
+		@Description("the consumed set holds at most the replay-limit entries: every frame still inside the "
+				+ "replay window is never consumed twice, and a frame already out of the window is consumable again")
+		void tryConsumeAnswerFrame_consumedSetBoundedByReplayLimit() {
+			// given: a session whose targetToBrowser sink is built with the shared replay
+			// limit, exactly as both proxy stacks build it
+			final int limit = ProxySession.REPLAY_BUFFER_LIMIT;
+			final int total = limit + 64;
+			final Sinks.Many<JsonNode> targetToBrowser = Sinks.many().replay().limit(limit);
+			final McpClientTransport transport = mock(McpClientTransport.class);
+			given(transport.closeGracefully()).willReturn(Mono.empty());
+			final ProxySession session = new ProxySession("s-replay-bound", transport,
+					Sinks.many().unicast().onBackpressureBuffer(), targetToBrowser);
+			final List<JsonNode> frames = new ArrayList<>(total);
+			for (int i = 0; i < total; i++) {
+				final JsonNode frame = ProxySessionTests.this.mapper.createObjectNode().put("i", i);
+				frames.add(frame);
+				assertThat(targetToBrowser.tryEmitNext(frame).isSuccess()).as("frame %d emitted", i).isTrue();
+			}
+
+			// when: a POST awaiter consumes every buffered frame, oldest first
+			for (final JsonNode frame : frames) {
+				assertThat(session.tryConsumeAnswerFrame(frame)).isTrue();
+			}
+
+			// then: every frame still inside the replay window is never consumed twice
+			for (int i = total - limit; i < total; i++) {
+				assertThat(session.tryConsumeAnswerFrame(frames.get(i)))
+					.as("frame %d is still inside the replay window", i)
+					.isFalse();
+			}
+			// and the consumed set held at most the replay-limit entries: the frame that
+			// already left the window was evicted and is consumable again
+			assertThat(session.tryConsumeAnswerFrame(frames.get(0)))
+				.as("a frame out of the replay window must have been evicted from the consumed set")
+				.isTrue();
+			session.close();
 		}
 
 	}
