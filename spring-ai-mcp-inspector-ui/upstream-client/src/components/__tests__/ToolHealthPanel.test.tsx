@@ -77,6 +77,24 @@ describe("ToolHealthPanel", () => {
     expect(echoRow).toHaveTextContent("ok");
     expect(screen.getByTestId("tool-health-row-errorTool")).toHaveTextContent("error");
   });
+  it("pins the errors cell tooltip to the no-response count", async () => {
+    mockFetch([STAT_ECHO, STAT_ERROR_TOOL]);
+    render(<ToolHealthPanel onFilterTool={jest.fn()} />);
+    await waitFor(() => expect(screen.getByTestId("tool-health-row-errorTool")).toBeInTheDocument());
+
+    const errorToolErrorsCell = screen
+      .getByTestId("tool-health-row-errorTool")
+      .querySelector("td:nth-child(3)");
+    expect(errorToolErrorsCell).toHaveAttribute(
+      "title",
+      "1 of them got no response in the recorded window",
+    );
+    // A tool whose calls were all answered carries no tooltip on the errors cell.
+    const echoErrorsCell = screen
+      .getByTestId("tool-health-row-echo")
+      .querySelector("td:nth-child(3)");
+    expect(echoErrorsCell).not.toHaveAttribute("title");
+  });
 
   it("sends the bootstrap auth header and hits the deployed API path", async () => {
     const fetchMock = mockFetch([]);
