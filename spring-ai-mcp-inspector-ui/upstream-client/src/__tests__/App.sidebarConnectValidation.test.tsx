@@ -54,6 +54,7 @@ jest.mock("../utils/configUtils", () => ({
 }));
 
 const mockConnect = jest.fn();
+const mockToast = jest.fn();
 
 jest.mock("../lib/hooks/useConnection", () => ({
   useConnection: () => ({
@@ -70,6 +71,13 @@ jest.mock("../lib/hooks/useConnection", () => ({
     disconnect: jest.fn(),
     resetSessionAndConnect: jest.fn(),
   }),
+}));
+
+// [spring-ai-mcp-inspector PATCH] issue #433: a rejected Connect click
+// must also name the problem in a toast (App shares the handler with
+// the canvas CTA), so the click feedback is observable beyond the input.
+jest.mock("../lib/hooks/useToast", () => ({
+  useToast: () => ({ toast: mockToast, dismiss: jest.fn(), toasts: [] }),
 }));
 
 jest.mock("../lib/hooks/useDraggablePane", () => ({
@@ -143,5 +151,36 @@ describe("App - sidebar Connect runs the shared validating handler", () => {
       "URL must start with http://, https://, ws://, wss://, or /",
     );
     expect(mockConnect).not.toHaveBeenCalled();
+    expect(mockToast).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: "Invalid server URL",
+        description:
+          "URL must start with http://, https://, ws://, wss://, or /",
+        variant: "destructive",
+      }),
+    );
   });
+
+  test(
+    "malformed bare-word URL (notaurl): click names the problem in a toast and never connects",
+    async () => {
+      // The exact input class from issue #433: no scheme, no leading slash.
+      mockInitialSseUrl = "notaurl";
+      render(<App />);
+
+      const sidebar = screen.getByTestId("mock-sidebar");
+      fireEvent.click(within(sidebar).getByTestId("mock-connect"));
+
+      expect(await within(sidebar).findByRole("alert")).toHaveTextContent(
+        "URL must start with http://, https://, ws://, wss://, or /",
+      );
+      expect(mockConnect).not.toHaveBeenCalled();
+      expect(mockToast).toHaveBeenCalledWith(
+        expect.objectContaining({
+          title: "Invalid server URL",
+          variant: "destructive",
+        }),
+      );
+    },
+  );
 });

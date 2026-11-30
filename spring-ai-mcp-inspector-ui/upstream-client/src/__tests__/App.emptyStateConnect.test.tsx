@@ -47,6 +47,7 @@ jest.mock("../utils/configUtils", () => ({
 }));
 
 const mockConnect = jest.fn();
+const mockToast = jest.fn();
 
 jest.mock("../lib/hooks/useConnection", () => ({
   useConnection: () => ({
@@ -63,6 +64,12 @@ jest.mock("../lib/hooks/useConnection", () => ({
     disconnect: jest.fn(),
     resetSessionAndConnect: jest.fn(),
   }),
+}));
+
+// [spring-ai-mcp-inspector PATCH] issue #433: the canvas CTA rides the
+// same shared handler, so its rejection toast is pinned here too.
+jest.mock("../lib/hooks/useToast", () => ({
+  useToast: () => ({ toast: mockToast, dismiss: jest.fn(), toasts: [] }),
 }));
 
 jest.mock("../lib/hooks/useDraggablePane", () => ({
@@ -146,6 +153,13 @@ describe("App - Empty state Connect button", () => {
     expect(mockConnect).not.toHaveBeenCalled();
     const alert = await screen.findByRole("alert");
     expect(alert).toHaveTextContent("URL must not be empty");
+    expect(mockToast).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: "Invalid server URL",
+        description: "URL must not be empty",
+        variant: "destructive",
+      }),
+    );
     // Same disable condition as the sidebar CTA once the error is set.
     expect(connectButton).toBeDisabled();
     // The shared state surfaces the error next to the canvas CTA too.
@@ -167,6 +181,12 @@ describe("App - Empty state Connect button", () => {
     expect(mockConnect).not.toHaveBeenCalled();
     expect(await screen.findByRole("alert")).toHaveTextContent(
       "URL must start with http://, https://, ws://, wss://, or /",
+    );
+    expect(mockToast).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: "Invalid server URL",
+        variant: "destructive",
+      }),
     );
     expect(connectButton).toBeDisabled();
   });
