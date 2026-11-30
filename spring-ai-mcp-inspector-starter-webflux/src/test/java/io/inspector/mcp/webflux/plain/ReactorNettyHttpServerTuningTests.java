@@ -26,7 +26,10 @@ import static org.assertj.core.api.Assertions.assertThat;
  * Unit pins for {@link ReactorNettyHttpServerTuning}: the reactive inspector must boot
  * its Reactor Netty server with {@code lastFlushWhenNoRead} enabled by default (issue
  * #434: the pipelined keep-alive request can strand until the peer times out otherwise)
- * and must not override an explicit host-application value.
+ * and must not override an explicit host-application value. The wiring promise is pinned
+ * as well: the {@link McpInspectorWebFluxAutoConfiguration} constructor applies the same
+ * default, so every deployment that boots the reactive inspector gets it without calling
+ * this class directly.
  *
  * @author Artem Simeshin
  */
@@ -70,6 +73,25 @@ class ReactorNettyHttpServerTuningTests {
 
 		assertThat(System.getProperty(ReactorNettyHttpServerTuning.LAST_FLUSH_WHEN_NO_READ_PROPERTY))
 			.isEqualTo(firstValue);
+	}
+
+	@Test
+	void constructorAppliesDefaultTuningWhenPropertyAbsent() {
+		assertThat(System.getProperty(ReactorNettyHttpServerTuning.LAST_FLUSH_WHEN_NO_READ_PROPERTY)).isNull();
+
+		new McpInspectorWebFluxAutoConfiguration();
+
+		assertThat(System.getProperty(ReactorNettyHttpServerTuning.LAST_FLUSH_WHEN_NO_READ_PROPERTY)).isEqualTo("true");
+	}
+
+	@Test
+	void constructorPreservesExplicitHostValue() {
+		System.setProperty(ReactorNettyHttpServerTuning.LAST_FLUSH_WHEN_NO_READ_PROPERTY, "false");
+
+		new McpInspectorWebFluxAutoConfiguration();
+
+		assertThat(System.getProperty(ReactorNettyHttpServerTuning.LAST_FLUSH_WHEN_NO_READ_PROPERTY))
+			.isEqualTo("false");
 	}
 
 }
