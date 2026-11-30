@@ -475,6 +475,17 @@ describe("AuthProfiles list / rename / delete (AC2)", () => {
     expect(screen.getByTestId("auth-profile-update")).toBeInTheDocument();
     expect(screen.getByTestId("auth-profile-edit-hint")).toBeInTheDocument();
 
+    // A touched editor must also be cleared by the delete-reset: empty the
+    // name and blur so the required-name error is visible (issue #268 gate),
+    // then delete and expect the error hidden again.
+    fireEvent.change(screen.getByTestId("auth-profile-name"), {
+      target: { value: "" },
+    });
+    fireEvent.blur(screen.getByTestId("auth-profile-name"));
+    expect(screen.getByTestId("auth-profile-validation")).toHaveTextContent(
+      "Profile name is required",
+    );
+
     await act(async () => {
       fireEvent.click(screen.getByTestId("auth-profile-delete-p-1"));
       await new Promise((r) => setTimeout(r, 0));
@@ -487,6 +498,11 @@ describe("AuthProfiles list / rename / delete (AC2)", () => {
     expect(screen.queryByTestId("auth-profile-update")).not.toBeInTheDocument();
     expect(screen.queryByTestId("auth-profile-edit-hint")).not.toBeInTheDocument();
     expect(screen.getByTestId("auth-profile-name")).toHaveValue("");
+    // The touched flag is reset together with the draft: the field error that
+    // was visible before the delete is hidden again.
+    expect(
+      screen.queryByTestId("auth-profile-validation"),
+    ).not.toBeInTheDocument();
   });
 });
 
