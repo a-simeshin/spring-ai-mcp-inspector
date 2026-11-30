@@ -449,6 +449,61 @@ describe("AuthProfiles list / rename / delete (AC2)", () => {
       expect(props.onActiveProfileChange).toHaveBeenCalledWith(null);
     });
   });
+
+  // [spring-ai-mcp-inspector PATCH] Issue #432: deleting the profile currently
+  // loaded in the editor resets the editor to create mode; a stale Update
+  // against a deleted profile is no longer offered.
+  it("resets the editor to create mode when the profile being edited is deleted (issue #432)", async () => {
+    const fetchMock = global.fetch as jest.Mock;
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (url === `${API_BASE}/auth-profile/prefill`) {
+        return okJson([]);
+      }
+      if (init?.method === "DELETE") {
+        return okJson(null, 204);
+      }
+      return okJson([{ profileId: "p-1", name: "Prod", type: "BEARER" }]);
+    });
+
+    renderPanel({
+      profiles: [{ profileId: "p-1", name: "Prod", type: "BEARER" }],
+    });
+
+    await act(async () => {
+      fireEvent.click(await screen.findByTestId("auth-profile-edit-p-1"));
+    });
+    expect(screen.getByTestId("auth-profile-update")).toBeInTheDocument();
+    expect(screen.getByTestId("auth-profile-edit-hint")).toBeInTheDocument();
+
+    // A touched editor must also be cleared by the delete-reset: empty the
+    // name and blur so the required-name error is visible (issue #268 gate),
+    // then delete and expect the error hidden again.
+    fireEvent.change(screen.getByTestId("auth-profile-name"), {
+      target: { value: "" },
+    });
+    fireEvent.blur(screen.getByTestId("auth-profile-name"));
+    expect(screen.getByTestId("auth-profile-validation")).toHaveTextContent(
+      "Profile name is required",
+    );
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("auth-profile-delete-p-1"));
+      await new Promise((r) => setTimeout(r, 0));
+    });
+
+    // The editor stays open but falls back to create mode: Save profile, no
+    // Update button and no "Editing an existing profile" hint; the loaded
+    // profile's fields are gone.
+    expect(await screen.findByTestId("auth-profile-save")).toBeInTheDocument();
+    expect(screen.queryByTestId("auth-profile-update")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("auth-profile-edit-hint")).not.toBeInTheDocument();
+    expect(screen.getByTestId("auth-profile-name")).toHaveValue("");
+    // The touched flag is reset together with the draft: the field error that
+    // was visible before the delete is hidden again.
+    expect(
+      screen.queryByTestId("auth-profile-validation"),
+    ).not.toBeInTheDocument();
+  });
 });
 
 describe("AuthProfiles prefill selection (AC3)", () => {
