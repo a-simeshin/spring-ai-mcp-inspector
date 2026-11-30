@@ -232,6 +232,13 @@ describe("InputRequiredTab (SEP-2322 panel)", () => {
     expect(inputInside("input-request-req-1-field-seat").className).toContain(
       "border-red-500",
     );
+    // the mark is linked to the inline message via aria-describedby (#373)
+    const seatControl = inputInside("input-request-req-1-field-seat");
+    const describedBy = seatControl.getAttribute("aria-describedby");
+    expect(describedBy).toBe("input-required-validation-error-42");
+    expect(
+      screen.getByTestId("input-required-validation-error").id,
+    ).toBe(describedBy);
     fireEvent.change(inputInside("input-request-req-1-field-seat"), {
       target: { value: "12A" },
     });
