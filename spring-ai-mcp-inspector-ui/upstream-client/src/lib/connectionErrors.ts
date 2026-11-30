@@ -394,6 +394,29 @@ export function humanReadableReason(reason: ConnectFailureReason): string {
 }
 
 /**
+ * [spring-ai-mcp-inspector PATCH] The failure message worth rendering BESIDES
+ * the human-readable reason label, or null when the message merely restates
+ * it (issue #329). The
+ * proxy's classified messages for connection_refused / dns / timeout /
+ * not_found are generic restatements of the label ("connection to the MCP
+ * server was refused" under "Connection refused"), and rendering both
+ * duplicates the cause. Only `unknown` (which has no label at all) and
+ * `invalid_request` (value-safe proxy rejection detail, e.g. the restricted
+ * header name) carry facts the label does not.
+ * @param failure the parsed connect failure
+ * @returns the message to render under the label, or null
+ */
+export function connectFailureDetail(failure: ConnectFailure): string | null {
+  if (
+    failure.reason === "invalid_request" ||
+    humanReadableReason(failure.reason) === ""
+  ) {
+    return failure.message || null;
+  }
+  return null;
+}
+
+/**
  * Human-readable phase name shown in the timeout error banner.
  * Maps internal phase wire values to user-facing labels.
  */

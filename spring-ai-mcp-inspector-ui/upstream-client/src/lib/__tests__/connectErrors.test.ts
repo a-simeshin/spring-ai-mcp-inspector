@@ -6,6 +6,7 @@ import {
   ConnectFailedError,
   CONNECT_FAILED_ERROR_CODE,
   connectionFailureFromError,
+  connectFailureDetail,
   humanReadableReason,
   isConnectFailedError,
   isHttp401Error,
@@ -286,6 +287,79 @@ describe("humanReadableReason", () => {
     expect(humanReadableReason("unauthorized")).toBe("Authentication required");
     expect(humanReadableReason("not_found")).toBe("Server responded 404: check the URL path");
     expect(humanReadableReason("unknown")).toBe("");
+  });
+});
+
+describe("connectFailureDetail (issue #329)", () => {
+  it("returns null for classified reasons whose message restates the label", () => {
+    // Exact wire messages from ProxyConnectFailure.classify on the server:
+    // each one restates the humanReadableReason label, so rendering both
+    // duplicates the cause.
+    expect(
+      connectFailureDetail({
+        code: CONNECT_FAILED_ERROR_CODE,
+        reason: "connection_refused",
+        message: "connection to the MCP server was refused",
+        retryable: true,
+      }),
+    ).toBeNull();
+    expect(
+      connectFailureDetail({
+        code: CONNECT_FAILED_ERROR_CODE,
+        reason: "dns",
+        message: "could not resolve the MCP server host name",
+        retryable: true,
+      }),
+    ).toBeNull();
+    expect(
+      connectFailureDetail({
+        code: CONNECT_FAILED_ERROR_CODE,
+        reason: "timeout",
+        message: "connection to the MCP server timed out",
+        retryable: true,
+      }),
+    ).toBeNull();
+    expect(
+      connectFailureDetail({
+        code: CONNECT_FAILED_ERROR_CODE,
+        reason: "not_found",
+        message: "server responded with 404: check the URL",
+        retryable: true,
+      }),
+    ).toBeNull();
+  });
+
+  it("keeps the raw message for unknown, which has no label", () => {
+    expect(
+      connectFailureDetail({
+        code: CONNECT_FAILED_ERROR_CODE,
+        reason: "unknown",
+        message: "Failed to fetch",
+        retryable: true,
+      }),
+    ).toBe("Failed to fetch");
+  });
+
+  it("keeps the value-safe rejection detail for invalid_request", () => {
+    expect(
+      connectFailureDetail({
+        code: CONNECT_FAILED_ERROR_CODE,
+        reason: "invalid_request",
+        message: "Restricted custom header name: x-debug",
+        retryable: false,
+      }),
+    ).toBe("Restricted custom header name: x-debug");
+  });
+
+  it("returns null when there is no message to add", () => {
+    expect(
+      connectFailureDetail({
+        code: CONNECT_FAILED_ERROR_CODE,
+        reason: "unknown",
+        message: "",
+        retryable: true,
+      }),
+    ).toBeNull();
   });
 });
 

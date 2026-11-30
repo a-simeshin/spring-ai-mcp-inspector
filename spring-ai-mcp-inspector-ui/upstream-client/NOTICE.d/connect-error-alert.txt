@@ -23,3 +23,8 @@ token hint; timeout shows server-not-responding text; unknown shows
 a neutral message. Covered by
 src/lib/__tests__/connectErrors.test.ts and
 src/components/__tests__/Sidebar.connectFailureAlert.test.tsx.
+Issue #329 update: the sidebar alert renders the raw classified message
+only when it adds detail beyond the humanReadableReason label
+(connectFailureDetail in src/lib/connectionErrors.ts): the proxy's generic
+restatements ("connection to the MCP server was refused" under "Connection
+refused") no longer duplicate the cause.

@@ -38,6 +38,7 @@ import {
   humanReadableReason,
   humanReadablePhase,
   formatBudgetBreakdown,
+  connectFailureDetail,
   type ConnectFailure,
 } from "@/lib/connectionErrors";
 import useTheme from "../lib/hooks/useTheme";
@@ -314,9 +315,14 @@ const Sidebar = ({
       if (dismissToastRef.current) {
         dismissToastRef.current();
       }
+      // [spring-ai-mcp-inspector PATCH] The toast shows the failure cause
+      // once (issue #329): the raw message only when it adds detail beyond
+      // the reason label (see connectFailureDetail).
+      const failureLabel = humanReadableReason(connectionError.reason);
+      const failureDetail = connectFailureDetail(connectionError);
       const { dismiss } = toast({
         title: "Connection Failed",
-        description: `${humanReadableReason(connectionError.reason)}${connectionError.message ? `: ${connectionError.message}` : ""}`,
+        description: [failureLabel, failureDetail].filter(Boolean).join(": "),
         variant: "destructive",
       });
       dismissToastRef.current = dismiss;
@@ -724,6 +730,11 @@ const Sidebar = ({
               NOTICE.d/connect-timeout-banner.txt). Shows structured
               per-phase timeout info when available. */}
           {connectionError && (() => {
+            // [spring-ai-mcp-inspector PATCH] Render the raw failure message
+            // only when it adds detail beyond the reason label (issue #329):
+            // for classified causes the proxy message is a generic
+            // restatement, and showing both duplicated the refusal cause.
+            const failureDetail = connectFailureDetail(connectionError);
             if (connectionError.reason === "unauthorized") {
               return (
                 <div
@@ -844,10 +855,10 @@ const Sidebar = ({
                 </div>
                 <p className="text-xs mb-2">
                   {humanReadableReason(connectionError.reason)}
-                  {connectionError.message && (
+                  {failureDetail && (
                     <>
                       <br />
-                      {connectionError.message}
+                      {failureDetail}
                     </>
                   )}
                 </p>
