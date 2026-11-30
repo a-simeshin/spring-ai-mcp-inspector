@@ -9,3 +9,12 @@ message on blur and input, and disables the Connect button while the
 value is invalid. Covered by
 src/utils/__tests__/urlValidation.test.ts (validateServerUrl suite) and
 src/components/__tests__/Sidebar.urlValidation.test.tsx (UI test suite).
+
+2026-11-30 (issue #433): src/App.tsx handleConnectRequest (the shared
+handler behind both Connect CTAs) now also raises a destructive toast
+("Invalid server URL" plus the validator message) when a Connect click
+is rejected by validateServerUrl, so the click always carries visible
+feedback and no connect request is issued. Covered by
+src/__tests__/App.sidebarConnectValidation.test.tsx and
+src/__tests__/App.emptyStateConnect.test.tsx (toast payload pinned on
+both Connect buttons).
