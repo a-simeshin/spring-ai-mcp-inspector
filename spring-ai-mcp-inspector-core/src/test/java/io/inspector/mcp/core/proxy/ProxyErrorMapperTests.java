@@ -355,6 +355,114 @@ class ProxyErrorMapperTests {
 		}
 
 		@Test
+		@Story("Handshake")
+		@Severity(SeverityLevel.CRITICAL)
+		@Description("mcp-core 2.1.0 SSE connect signature (3xx) maps to the redirect DTO on SSE")
+		void sse_2_1Handshake302_mapsToRedirectDto() {
+			// given - HttpClientSseClientTransport 2.1.0 fails the connect with the
+			// plain-prefixed status message (readThenError)
+			final Throwable error = new RuntimeException(
+					"Failed to connect to SSE stream: 302, response body: request rejected");
+
+			// when
+			final ProxyErrorDto dto = ProxyErrorMapper.map(error, TransportKind.SSE);
+
+			// then
+			assertThat(dto).isNotNull();
+			assertThat(dto.status()).isEqualTo(302);
+			assertThat(dto.code()).isEqualTo("redirect");
+		}
+
+		@Test
+		@Story("Handshake")
+		@Severity(SeverityLevel.CRITICAL)
+		@Description("mcp-core 2.1.0 SSE connect signature (3xx) on streamable NEVER yields a DTO")
+		void streamable_2_1Handshake302_returnsNull() {
+			// given
+			final Throwable error = new RuntimeException("Failed to connect to SSE stream: 302");
+
+			// when
+			final ProxyErrorDto dto = ProxyErrorMapper.map(error, TransportKind.STREAMABLE);
+
+			// then
+			assertThat(dto).isNull();
+		}
+
+		@Test
+		@Story("Handshake")
+		@Severity(SeverityLevel.CRITICAL)
+		@Description("mcp-core 2.1.0 SSE connect signature (401) maps to the unauthorized DTO on SSE")
+		void sse_2_1Handshake401_mapsToDto() {
+			// given
+			final Throwable error = new RuntimeException("Failed to connect to SSE stream: 401");
+
+			// when
+			final ProxyErrorDto dto = ProxyErrorMapper.map(error, TransportKind.SSE);
+
+			// then
+			assertThat(dto).isNotNull();
+			assertThat(dto.status()).isEqualTo(401);
+			assertThat(dto.code()).isEqualTo("unauthorized");
+		}
+
+		@Test
+		@Story("Handshake")
+		@Severity(SeverityLevel.CRITICAL)
+		@Description("mcp-core 2.1.0 SSE connect signature (404) maps to session_not_found on SSE, null on streamable")
+		void sse_2_1Handshake404_mapsToSessionNotFoundDto() {
+			// given
+			final Throwable error = new RuntimeException("Failed to connect to SSE stream: 404");
+
+			// when
+			final ProxyErrorDto dto = ProxyErrorMapper.map(error, TransportKind.SSE);
+			final ProxyErrorDto streamableDto = ProxyErrorMapper.map(error, TransportKind.STREAMABLE);
+
+			// then
+			assertThat(dto).isNotNull();
+			assertThat(dto.status()).isEqualTo(404);
+			assertThat(dto.code()).isEqualTo("session_not_found");
+			assertThat(streamableDto).isNull();
+		}
+
+		@Test
+		@Story("Handshake")
+		@Severity(SeverityLevel.NORMAL)
+		@Description("extractStatus reads the status from the mcp-core 2.1.0 SSE connect signature")
+		void extractStatus_2_1SseConnectSignature_returnsStatus() {
+			// when
+			final java.util.Optional<Integer> status = ProxyErrorMapper.extractStatus(
+					new RuntimeException("Failed to connect to SSE stream: 302, response body: request rejected"));
+
+			// then
+			assertThat(status).contains(302);
+		}
+
+		@Test
+		@Story("Unknown failures")
+		@Severity(SeverityLevel.NORMAL)
+		@Description("the 2.1.0 SSE connect signature never matches a non-status number (bounded read)")
+		void map_2_1SignatureNonStatusNumber_returnsNull() {
+			// when/then
+			assertThat(ProxyErrorMapper.map(new RuntimeException("Failed to connect to SSE stream: 3020"),
+					TransportKind.SSE))
+				.isNull();
+			assertThat(ProxyErrorMapper.map(new RuntimeException("Failed to connect to SSE stream: abc"),
+					TransportKind.SSE))
+				.isNull();
+		}
+
+		@Test
+		@Story("Unknown failures")
+		@Severity(SeverityLevel.NORMAL)
+		@Description("mcp-core 2.1.0 SSE connect signature with an unmapped status (5xx) yields null")
+		void map_2_1Handshake5xx_returnsNull() {
+			// when/then
+			assertThat(ProxyErrorMapper.map(new RuntimeException("Failed to connect to SSE stream: 503"),
+					TransportKind.SSE))
+				.isNull();
+		}
+
+		@Test
 		@Story("Unknown failures")
 		@Severity(SeverityLevel.CRITICAL)
 		@Description("failures without any HTTP status yield null - never a fabricated DTO")
