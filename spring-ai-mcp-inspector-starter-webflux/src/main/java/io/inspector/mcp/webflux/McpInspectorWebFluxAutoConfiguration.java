@@ -102,6 +102,15 @@ import io.inspector.mcp.webflux.router.TimelineHandler;
 public class McpInspectorWebFluxAutoConfiguration {
 
 	/**
+	 * Applies the default Reactor Netty keep-alive tuning before any web server starts on
+	 * this JVM (issue #434: back-to-back keep-alive requests through the reactive proxy
+	 * can strand until the peer request timeout otherwise).
+	 */
+	public McpInspectorWebFluxAutoConfiguration() {
+		ReactorNettyHttpServerTuning.apply();
+	}
+
+	/**
 	 * Jackson 2 {@link JsonMapper} backing the inspector's proxy relay, bootstrap
 	 * rendering and MCP {@code json-jackson2} bridge.
 	 *

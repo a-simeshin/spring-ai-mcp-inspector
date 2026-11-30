@@ -129,9 +129,6 @@ public class StreamableHttpProxyController {
 	 */
 	private static final String ERROR_CODE_MCP_CONNECT_FAILED = "MCP_CONNECT_FAILED";
 
-	/** Replay buffer size for the {@code targetToBrowser} sink (per session). */
-	private static final int REPLAY_BUFFER = 256;
-
 	/** Page size for intercepted {@code tasks/list} responses (SEP-1686 pagination). */
 	private static final int TASKS_LIST_PAGE_SIZE = 100;
 
@@ -706,6 +703,10 @@ public class StreamableHttpProxyController {
 		// if the upstream answer lands before .block() registers a subscriber,
 		// the replay buffer still hands it over). We still emit AFTER preparing
 		// the await pipeline so the read-side wiring exists first.
+		// The filter also consumes each frame it accepts (issue #271): a client
+		// reusing a JSON-RPC id within the session waits for its own upstream
+		// answer instead of instantly receiving the earlier request's buffered
+		// one.
 		// Eagerly subscribe to targetToBrowser via Sinks.One so the upstream
 		// transport's connect() error (ECONNREFUSED/DNS/timeout) is captured
 		// even when the await pipeline is subscribed to later by block().
@@ -717,7 +718,7 @@ public class StreamableHttpProxyController {
 		final Sinks.One<JsonNode> awaiterSink = Sinks.one();
 		session.targetToBrowser()
 			.asFlux()
-			.filter((frame) -> matchesId(frame, idNode))
+			.filter((frame) -> matchesId(frame, idNode) && session.tryConsumeAnswerFrame(frame))
 			.next()
 			.timeout(requestTimeout)
 			.subscribe(awaiterSink::tryEmitValue, awaiterSink::tryEmitError, () -> awaiterSink.tryEmitEmpty());
@@ -844,7 +845,7 @@ public class StreamableHttpProxyController {
 			throw new ProxyConnectFailureException(failure, ex, verdict.hint(), verdict);
 		}
 		final Sinks.Many<JsonNode> browserToTarget = Sinks.many().unicast().onBackpressureBuffer();
-		final Sinks.Many<JsonNode> targetToBrowser = Sinks.many().replay().limit(REPLAY_BUFFER);
+		final Sinks.Many<JsonNode> targetToBrowser = Sinks.many().replay().limit(ProxySession.REPLAY_BUFFER_LIMIT);
 		final KeepAliveTracker keepAliveTracker = new KeepAliveTracker();
 		keepAliveTracker.setListener((at) -> broadcastKeepAlivePing(sessionId, at.toString()));
 		final ProxySession session = new ProxySession(sessionId,

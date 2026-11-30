@@ -507,7 +507,7 @@ public class SseProxyController {
 		// working. For the SSE proxy this is a strict superset of the previous
 		// unicast contract.
 		final Sinks.Many<JsonNode> browserToTarget = Sinks.many().unicast().onBackpressureBuffer();
-		final Sinks.Many<JsonNode> targetToBrowser = Sinks.many().replay().limit(256);
+		final Sinks.Many<JsonNode> targetToBrowser = Sinks.many().replay().limit(ProxySession.REPLAY_BUFFER_LIMIT);
 		final KeepAliveTracker keepAliveTracker = new KeepAliveTracker();
 		keepAliveTracker.setListener((at) -> broadcastKeepAlivePing(sessionId, at.toString()));
 		final ProxySession session = new ProxySession(sessionId,
