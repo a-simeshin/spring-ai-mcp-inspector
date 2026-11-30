@@ -63,10 +63,11 @@ import io.modelcontextprotocol.client.transport.McpHttpClientTransportAuthorizat
  * <p>
  * Status extraction is bounded and exact: the mapper first checks for
  * {@link McpHttpClientTransportAuthorizationException} (reading
- * {@code getResponseInfo().statusCode()}), otherwise it extracts the first HTTP status
- * via {@code \b([1-5][0-9][0-9])\b} from the exception message/cause chain. Any other
- * failure yields {@code null} — the caller falls back to the legacy 502/504 behaviour and
- * never fabricates a DTO.
+ * {@code getResponseInfo().statusCode()}), then for the mcp-core 2.1.0 SSE connect
+ * signature ({@code "Failed to connect to SSE stream: N"}), otherwise it extracts the
+ * first HTTP status through the strict context patterns from the exception message/cause
+ * chain. Any other failure yields {@code null} (the caller falls back to the legacy
+ * 502/504 behaviour and never fabricates a DTO).
  *
  * @author Artem Simeshin
  */
@@ -93,6 +94,18 @@ public final class ProxyErrorMapper {
 	private static final Pattern HTTP_STATUS_STRICT = Pattern.compile(
 			"(?:\\[|^|(?<![\\/?&=#.:;+,\\w])(?:HTTP\\s+(?:status|code)?\\s*:?\\s*|status(?:\\s+code)?\\s*:?\\s*|code\\s*:?\\s*))([1-5][0-9][0-9])(?=[\\s\\]\\.,;:!?)]|$)",
 			Pattern.CASE_INSENSITIVE | Pattern.MULTILINE);
+
+	/**
+	 * Wire signature of the mcp-core 2.1.0 SSE handshake failure raised by
+	 * {@code HttpClientSseClientTransport} on any non-2xx connect answer: {@code "Failed
+	 * to connect to SSE stream: N"}, optionally followed by {@code ", response body:
+	 * ..."}. 2.0.x carried the same status in the bracket form {@code "[N Reason]"} that
+	 * {@link #HTTP_STATUS_STRICT} already reads; 2.1.0 replaced that form with this
+	 * plain-prefixed one, so the redirect and session-not-found DTOs survive the bump
+	 * (the preflight answers 401/403 itself and is unaffected).
+	 */
+	private static final Pattern SSE_CONNECT_STATUS = Pattern
+		.compile("^Failed to connect to SSE stream:\\s*([1-5][0-9][0-9])(?![0-9])");
 
 	private static final String CODE_BAD_REQUEST = "bad_request";
 
@@ -159,10 +172,11 @@ public final class ProxyErrorMapper {
 
 	/**
 	 * Extracts the HTTP status from a transport failure: the typed
-	 * {@link McpHttpClientTransportAuthorizationException} status first, then the strict
-	 * context pattern match in the message/cause chain. The strict pattern only matches
-	 * numbers carrying explicit HTTP status context ("HTTP 404", "status: 503", "[401
-	 * Unauthorized]") and never bare port numbers.
+	 * {@link McpHttpClientTransportAuthorizationException} status first, then the
+	 * mcp-core 2.1.0 SSE connect signature ("Failed to connect to SSE stream: N"), then
+	 * the strict context pattern match in the message/cause chain. The strict pattern
+	 * only matches numbers carrying explicit HTTP status context ("HTTP 404", "status:
+	 * 503", "[401 Unauthorized]") and never bare port numbers.
 	 * @param error the failure to inspect
 	 * @return the status, or empty when none is present
 	 */
@@ -176,6 +190,10 @@ public final class ProxyErrorMapper {
 				}
 			}
 			if (current.getMessage() != null) {
+				final Optional<Integer> sseConnect = sseConnectStatus(current.getMessage());
+				if (sseConnect.isPresent()) {
+					return sseConnect;
+				}
 				final Matcher matcher = HTTP_STATUS_STRICT.matcher(current.getMessage());
 				if (matcher.find()) {
 					return Optional.of(Integer.parseInt(matcher.group(1)));
@@ -183,6 +201,18 @@ public final class ProxyErrorMapper {
 			}
 		}
 		return Optional.empty();
+	}
+
+	/**
+	 * Reads the HTTP status carried by the mcp-core 2.1.0 SSE connect signature. The
+	 * number is anchored to the exact SDK prefix, so the read stays bounded and exact: a
+	 * bare number elsewhere in the message still never matches.
+	 * @param message the failure message to inspect
+	 * @return the status, or empty when the message does not start with the signature
+	 */
+	private static Optional<Integer> sseConnectStatus(final String message) {
+		final Matcher matcher = SSE_CONNECT_STATUS.matcher(message);
+		return matcher.find() ? Optional.of(Integer.parseInt(matcher.group(1))) : Optional.empty();
 	}
 
 }

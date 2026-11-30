@@ -139,6 +139,10 @@ class SseConnectProbeTests {
 		return new RuntimeException("Failed to send message: some.ResponseInfo@deadbeef");
 	}
 
+	private static Throwable receivedUnexpectedStatusCause() {
+		return new McpTransportException("Received unexpected status code: 405");
+	}
+
 	@Nested
 	@DisplayName("trigger gate")
 	class Gate {
@@ -153,6 +157,12 @@ class SseConnectProbeTests {
 		@DisplayName("unknown with the SDK Failed to send message signature fires the probe (D3)")
 		void unknownWithSignatureFires() {
 			assertThat(SseConnectProbe.shouldProbe(failedToSendMessage(), failedToSendMessageCause())).isTrue();
+		}
+
+		@Test
+		@DisplayName("unknown with the SDK 2.1.0 received-unexpected-status signature fires the probe (D3)")
+		void unknownWithSdk21SignatureFires() {
+			assertThat(SseConnectProbe.shouldProbe(failedToSendMessage(), receivedUnexpectedStatusCause())).isTrue();
 		}
 
 		@Test
@@ -213,6 +223,17 @@ class SseConnectProbeTests {
 			SseConnectProbeTests.this.pathBehavior = "alive-first-only";
 			final SseConnectProbe.SseProbeVerdict verdict = SseConnectProbeTests.this.probe
 				.evaluate(failedToSendMessage(), failedToSendMessageCause(), SseConnectProbeTests.this.base);
+			assertThat(verdict.hint()).isNotNull();
+			assertThat(verdict.hint().kind()).isEqualTo(ConnectHint.KIND_SSE_ONLY);
+		}
+
+		@Test
+		@DisplayName("M2 variant: unknown + SDK 2.1.0 unexpected-status + alive => same strong hint")
+		void m2_sdk21UnexpectedStatusAlive() throws IOException {
+			startServer();
+			SseConnectProbeTests.this.pathBehavior = "alive-first-only";
+			final SseConnectProbe.SseProbeVerdict verdict = SseConnectProbeTests.this.probe
+				.evaluate(failedToSendMessage(), receivedUnexpectedStatusCause(), SseConnectProbeTests.this.base);
 			assertThat(verdict.hint()).isNotNull();
 			assertThat(verdict.hint().kind()).isEqualTo(ConnectHint.KIND_SSE_ONLY);
 		}
@@ -428,6 +449,13 @@ class SseConnectProbeTests {
 		@DisplayName("the SDK 405 bucket message carries the Failed to send message signature (F4/D3)")
 		void sdk405SignatureDetected() {
 			assertThat(SseConnectProbe.shouldProbe(failedToSendMessage(), failedToSendMessageCause())).isTrue();
+		}
+
+		@Test
+		@DisplayName("the SDK 2.1.0 unexpected status message classifies as UNKNOWN (F4)")
+		void sdk21UnexpectedStatusClassifiesUnknown() {
+			assertThat(ProxyConnectFailure.classify(new McpTransportException("Received unexpected status code: 405"))
+				.reason()).isEqualTo(ProxyConnectFailure.Reason.UNKNOWN);
 		}
 
 	}
