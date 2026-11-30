@@ -1,0 +1,13 @@
+spring-ai-mcp-inspector-ui/upstream-client/src/components/InputRequiredChain.tsx, spring-ai-mcp-inspector-ui/upstream-client/src/components/__tests__/InputRequiredTab.test.tsx:
+Issue #373 per-field validation marking on the input_required chain card.
+Submit with a required inputRequest left empty already failed with the
+inline message naming the field, but the failing control itself carried no
+marking, so the field named in the message was not identifiable at a
+glance. Now the marked field gets aria-invalid plus a red highlight
+(border-red-500 on text, number and enum select controls, a red ring on the
+boolean checkbox) linked to the inline message via aria-describedby; the
+mark clears as soon as the user edits the marked field or the submit
+succeeds. Covered by InputRequiredTab.test.tsx: a per-control-type walk
+(string, enum select, number, boolean) of the marking ladder ending in a
+successful submit, and a pin that the mark clears on edit and the retry
+sends the resume.
