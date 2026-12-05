@@ -1,0 +1,15 @@
+src/lib/connectionErrors.ts +
+src/lib/__tests__/connectErrors.test.ts +
+src/components/__tests__/Sidebar.connectFailureAlert.test.tsx: for
+reason=unknown the connect-failure surfaces no longer render a message
+that merely restates the alert title. The proxy (ProxyConnectFailure)
+sends the lowercase "failed to connect to the MCP server" as the
+unknown message and the parser fallback is the capitalized variant, so
+the sidebar alert showed its heading plus a near-identical sentence.
+connectFailureDetail now returns null for either spelling (case
+insensitive, whitespace trimmed), which empties the alert detail line
+and the toast description for the generic unknown case, while real
+messages such as "Failed to fetch" and the invalid_request rejection
+detail are kept unchanged. Covered by the issue #454 pins in the two
+test files above; the issue #329 dedupe pins stay untouched. Refs
+issue #329.
