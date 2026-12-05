@@ -484,6 +484,46 @@ describe("Sidebar connect-failure alert", () => {
       );
     });
 
+    it("does not repeat the generic unknown sentence in the alert (issue #454)", () => {
+      // Wire shape for an unclassified proxy failure: ProxyConnectFailure
+      // sends reason=unknown with the lowercase sentence, and the alert
+      // heading already states the same fact capitalized.
+      renderSidebar({
+        connectionError: {
+          code: "MCP_CONNECT_FAILED",
+          reason: "unknown",
+          message: "failed to connect to the MCP server",
+          retryable: true,
+        },
+      });
+
+      const alert = screen.getByRole("alert");
+      expect(alert).toHaveTextContent("Failed to connect to the MCP server");
+      // Case-sensitive needle: the lowercase detail sentence must be gone,
+      // only the heading occurrence remains.
+      expect(alert).not.toHaveTextContent(
+        "failed to connect to the MCP server",
+      );
+    });
+
+    it("drops the duplicated sentence from the toast description for generic unknown (issue #454)", () => {
+      renderSidebar({
+        connectionError: {
+          code: "MCP_CONNECT_FAILED",
+          reason: "unknown",
+          message: "failed to connect to the MCP server",
+          retryable: true,
+        },
+      });
+
+      expect(mockToast).toHaveBeenCalledTimes(1);
+      // No label and no detail for a generic unknown: the description is
+      // empty instead of repeating the toast title's cause.
+      expect(mockToast.mock.calls[0][0]).toEqual(
+        expect.objectContaining({ description: "" }),
+      );
+    });
+
     it("dismisses the failure toast when the error clears (new Connect)", () => {
       // connect() clears connectionError at the start of a new attempt
       // (useConnection), and that clear must dismiss the previous failure

@@ -340,6 +340,28 @@ describe("connectFailureDetail (issue #329)", () => {
     ).toBe("Failed to fetch");
   });
 
+  it("drops the generic unknown message that restates the alert title (issue #454)", () => {
+    // ProxyConnectFailure sends the lowercase sentence for reason=unknown;
+    // the parser fallback is the capitalized variant. Both merely restate
+    // the alert heading, so either spelling yields a null detail.
+    expect(
+      connectFailureDetail({
+        code: CONNECT_FAILED_ERROR_CODE,
+        reason: "unknown",
+        message: "failed to connect to the MCP server",
+        retryable: true,
+      }),
+    ).toBeNull();
+    expect(
+      connectFailureDetail({
+        code: CONNECT_FAILED_ERROR_CODE,
+        reason: "unknown",
+        message: "Failed to connect to the MCP server",
+        retryable: true,
+      }),
+    ).toBeNull();
+  });
+
   it("keeps the value-safe rejection detail for invalid_request", () => {
     expect(
       connectFailureDetail({

@@ -402,7 +402,11 @@ export function humanReadableReason(reason: ConnectFailureReason): string {
  * server was refused" under "Connection refused"), and rendering both
  * duplicates the cause. Only `unknown` (which has no label at all) and
  * `invalid_request` (value-safe proxy rejection detail, e.g. the restricted
- * header name) carry facts the label does not.
+ * header name) carry facts the label does not. A generic `unknown`
+ * message that restates the alert title is dropped too: the proxy
+ * (ProxyConnectFailure) sends the lowercase "failed to connect to the
+ * MCP server" and the parser fallback is the capitalized variant, so
+ * rendering it duplicates the heading (issue #454).
  * @param failure the parsed connect failure
  * @returns the message to render under the label, or null
  */
@@ -411,7 +415,16 @@ export function connectFailureDetail(failure: ConnectFailure): string | null {
     failure.reason === "invalid_request" ||
     humanReadableReason(failure.reason) === ""
   ) {
-    return failure.message || null;
+    const message = failure.message || null;
+    // [spring-ai-mcp-inspector PATCH] An unknown message that merely
+    // restates the alert title carries no extra fact (issue #454).
+    if (
+      message &&
+      message.trim().toLowerCase() === "failed to connect to the mcp server"
+    ) {
+      return null;
+    }
+    return message;
   }
   return null;
 }
