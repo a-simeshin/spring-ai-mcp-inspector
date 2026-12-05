@@ -24,7 +24,6 @@ import java.time.Duration;
 import java.util.Arrays;
 
 import com.sun.net.httpserver.HttpServer;
-import io.modelcontextprotocol.client.transport.HttpClientSseClientTransport;
 import io.modelcontextprotocol.spec.McpClientTransport;
 import io.modelcontextprotocol.spec.McpSchema;
 import io.modelcontextprotocol.spec.McpTransportException;
@@ -45,24 +44,24 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 /**
  * Pins the upstream inbound size guarantee the embedded proxy relies on (issue #426, the
- * GHSA-3xgv-mvj6-g78r attack class): the MCP Java SDK transports built by
- * {@link ProxyTransportFactory} abort an upstream response whose accumulated SSE event,
- * or whose single SSE line over a configured cap, exceeds the inbound size bound,
- * surfacing a typed {@link McpTransportException} instead of buffering without bound in
- * the host JVM. A hostile or broken MCP server must not be able to grow the host
- * application's heap through the inspector proxy.
+ * GHSA-3xgv-mvj6-g78r attack class): the streamable HTTP transport built by
+ * {@link ProxyTransportFactory} aborts an upstream POST response whose accumulated SSE
+ * event exceeds the inbound size bound, surfacing a typed {@link McpTransportException}
+ * instead of buffering without bound in the host JVM. A hostile or broken MCP server must
+ * not be able to grow the host application's heap through the inspector proxy.
  *
  * <p>
- * The default-cap pins are built through {@link ProxyTransportFactory} with the default
- * builder settings, exactly as the proxy does, so they also fail if our factory ever
- * overrides the SDK's {@code maxResponseSize}; their assertions name the SDK default byte
- * count, so the pin goes red if a BOM bump moves or drops the default. The line bound is
- * pinned at a small configured cap instead of the default: measured on this codebase,
- * detecting a single unterminated over-cap line at the 16 MiB default takes about 90
- * seconds because the JDK {@code fromLineSubscriber} adapter scans the accumulating line
- * on the HTTP client thread, which is too slow for a CI pin. The configured-cap pin
- * proves the mechanism; the default value itself is pinned by the accumulated-event
- * assertions. A happy path per transport keeps the pins from passing vacuously.
+ * The pins cover Streamable HTTP only: per the November 28, 2026 owner decision on
+ * deprecated surfaces this suite adds no test coverage for the legacy HTTP+SSE client
+ * transport. The SSE response format carried inside Streamable HTTP is not deprecated,
+ * which is what these pins exercise.
+ *
+ * <p>
+ * The default-cap pin is built through {@link ProxyTransportFactory} with the default
+ * builder settings, exactly as the proxy does, so it also fails if our factory ever
+ * overrides the SDK's {@code maxResponseSize}; its assertion names the SDK default byte
+ * count, so the pin goes red if a BOM bump moves or drops the default. A happy path keeps
+ * the pin from passing vacuously.
  */
 @Epic("MCP Inspector Core")
 @Feature("Proxy upstream transports")
@@ -73,12 +72,6 @@ class UpstreamSseSizeCapTests {
 	 * MB inbound limit, matching the upstream inspector's post-GHSA default).
 	 */
 	private static final int DEFAULT_MAX_RESPONSE_SIZE_BYTES = 16 * 1024 * 1024;
-
-	/**
-	 * Configured line-bound cap for the single-line pin, small enough that the JDK line
-	 * subscriber adapter's scan of the unterminated line stays well under a second.
-	 */
-	private static final int LINE_TEST_CAP_BYTES = 256 * 1024;
 
 	/**
 	 * Event assembled from 300 data lines of 64 KiB each, about 19.6 MiB: every single
@@ -159,15 +152,6 @@ class UpstreamSseSizeCapTests {
 	}
 
 	/**
-	 * One SSE event carrying a single {@code data:} line above the configured cap of the
-	 * line-bound pin.
-	 * @return the hostile event payload
-	 */
-	private static byte[] oversizeLineOverConfiguredCap() {
-		return lineEventOfDataBytes(2 * LINE_TEST_CAP_BYTES);
-	}
-
-	/**
 	 * One SSE event assembled from many {@code data:} lines whose accumulated size
 	 * crosses the SDK default cap while every line stays below it.
 	 * @return the hostile event payload
@@ -184,16 +168,6 @@ class UpstreamSseSizeCapTests {
 		return event.toString().getBytes(StandardCharsets.UTF_8);
 	}
 
-	private static byte[] lineEventOfDataBytes(final int dataBytes) {
-		final char[] data = new char[dataBytes];
-		Arrays.fill(data, 'x');
-		return ("event: message\ndata: " + new String(data) + "\n\n").getBytes(StandardCharsets.UTF_8);
-	}
-
-	private static byte[] endpointEvent() {
-		return "event: endpoint\ndata: /message\n\n".getBytes(StandardCharsets.UTF_8);
-	}
-
 	private static void assertCapExceeded(final Throwable error) {
 		assertThat(error).isInstanceOf(McpTransportException.class)
 			.hasMessageContaining(UpstreamSseSizeCapTests.CAP_EXCEEDED);
@@ -203,62 +177,6 @@ class UpstreamSseSizeCapTests {
 		assertCapExceeded(error);
 		assertThat(error.getMessage())
 			.contains(String.valueOf(UpstreamSseSizeCapTests.DEFAULT_MAX_RESPONSE_SIZE_BYTES));
-	}
-
-	@Nested
-	@DisplayName("SSE transport connect stream")
-	class SseTransport {
-
-		@Test
-		@Story("Single SSE line above a configured cap aborts the connect with a typed error")
-		@Severity(SeverityLevel.CRITICAL)
-		@Description("A hostile upstream whose SSE stream carries a single unterminated data line "
-				+ "above the configured inbound cap makes the SSE transport fail the connect with a "
-				+ "typed McpTransportException instead of buffering the line without bound "
-				+ "(issue #426); the cap is set explicitly because detection at the 16 MiB default "
-				+ "measures about 90 seconds, too slow for a CI pin")
-		void singleLine_overConfiguredCap_abortsConnectWithTypedError() {
-			serveSse(UpstreamSseSizeCapTests.oversizeLineOverConfiguredCap());
-			final McpClientTransport transport = HttpClientSseClientTransport
-				.builder("http://127.0.0.1:" + UpstreamSseSizeCapTests.this.port)
-				.sseEndpoint("/sse")
-				.maxResponseSize(UpstreamSseSizeCapTests.LINE_TEST_CAP_BYTES)
-				.build();
-			StepVerifier.create(transport.connect((message) -> message))
-				.expectErrorSatisfies(UpstreamSseSizeCapTests::assertCapExceeded)
-				.verify(UpstreamSseSizeCapTests.VERIFY_TIMEOUT);
-		}
-
-		@Test
-		@Story("Accumulated SSE event above the default cap aborts the connect with a typed error")
-		@Severity(SeverityLevel.CRITICAL)
-		@Description("A hostile upstream whose SSE event accumulates many data lines past the SDK's "
-				+ "default 16 MiB inbound cap (every line below it) makes the factory-built SSE "
-				+ "transport fail the connect with a typed McpTransportException naming the default "
-				+ "byte count, instead of growing the event buffer without bound (issue #426)")
-		void accumulatedEvent_overDefaultCap_abortsConnectWithTypedError() {
-			serveSse(UpstreamSseSizeCapTests.oversizeAccumulatedEvent());
-			final McpClientTransport transport = UpstreamSseSizeCapTests.this.factory
-				.buildSse(URI.create("http://127.0.0.1:" + UpstreamSseSizeCapTests.this.port + "/sse"));
-			StepVerifier.create(transport.connect((message) -> message))
-				.expectErrorSatisfies(UpstreamSseSizeCapTests::assertDefaultCapExceeded)
-				.verify(UpstreamSseSizeCapTests.VERIFY_TIMEOUT);
-		}
-
-		@Test
-		@Story("Upstream SSE event under the cap connects normally")
-		@Severity(SeverityLevel.NORMAL)
-		@Description("An upstream answering with a normal endpoint event connects, proving the pins "
-				+ "above fail only when a bound fires and not for every upstream")
-		void event_underDefaultCap_connectCompletes() {
-			serveSse(UpstreamSseSizeCapTests.endpointEvent());
-			final McpClientTransport transport = UpstreamSseSizeCapTests.this.factory
-				.buildSse(URI.create("http://127.0.0.1:" + UpstreamSseSizeCapTests.this.port + "/sse"));
-			StepVerifier.create(transport.connect((message) -> message))
-				.expectComplete()
-				.verify(UpstreamSseSizeCapTests.VERIFY_TIMEOUT);
-		}
-
 	}
 
 	@Nested
