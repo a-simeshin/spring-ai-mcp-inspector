@@ -53,6 +53,10 @@ type TimelineEventType =
   // proxy connect-failure path (issue #250); mirrors
   // io.inspector.mcp.core.timeline.TimelineEventType.MCP_CONNECT_FAILED.
   | "MCP_CONNECT_FAILED"
+  // [spring-ai-mcp-inspector PATCH] Terminal upstream transport errors
+  // recorded by the proxy on a live session (issue #426); mirrors
+  // io.inspector.mcp.core.timeline.TimelineEventType.MCP_SESSION_ERROR.
+  | "MCP_SESSION_ERROR"
   | "APP_LOG"
   | "KEEP_ALIVE";
 
@@ -86,6 +90,9 @@ const EVENT_COLORS: Record<TimelineEventType, string> = {
   // [spring-ai-mcp-inspector PATCH] Amber for connect failures (issue #250):
   // distinct from request blue / response green / notification yellow.
   MCP_CONNECT_FAILED: "text-amber-400 border-l-amber-500",
+  // [spring-ai-mcp-inspector PATCH] Red for session errors (issue #426):
+  // the same red family as tool errors; the typed message lives in the title.
+  MCP_SESSION_ERROR: "text-red-400 border-l-red-500",
   APP_LOG: "text-gray-400 border-l-gray-500",
   KEEP_ALIVE: "text-cyan-400 border-l-cyan-500",
 };
@@ -97,6 +104,8 @@ const EVENT_BG: Record<TimelineEventType, string> = {
   MCP_STREAM_EVENT: "bg-purple-950/30",
   // [spring-ai-mcp-inspector PATCH] Amber for connect failures (issue #250).
   MCP_CONNECT_FAILED: "bg-amber-950/30",
+  // [spring-ai-mcp-inspector PATCH] Red for session errors (issue #426).
+  MCP_SESSION_ERROR: "bg-red-950/30",
   APP_LOG: "bg-gray-950/30",
   KEEP_ALIVE: "bg-cyan-950/30",
 };
@@ -372,6 +381,17 @@ function TimelineEventRow({
           : null
       : null;
 
+  // [spring-ai-mcp-inspector PATCH] Session-error rows (issue #426): the
+  // collapsed title carries "Upstream error" with the verbatim typed SDK
+  // message. The payload fields come from
+  // McpTrafficRecorder.recordSessionError.
+  const sessionErrorTitle =
+    type === "MCP_SESSION_ERROR"
+      ? `Upstream error${
+          typeof payload["message"] === "string" ? ` (${payload["message"]})` : ""
+        }`
+      : null;
+
   const colorClass = isError ? ERROR_COLOR : (EVENT_COLORS[type] || "text-gray-400");
   const bgClass = isError ? ERROR_BG : (EVENT_BG[type] || "bg-gray-950/30");
 
@@ -417,6 +437,10 @@ function TimelineEventRow({
           >
             {connectFailedTitle}
             {connectFailedHintText ? `. ${connectFailedHintText}` : ""}
+          </span>
+        ) : sessionErrorTitle ? (
+          <span className="truncate min-w-0 flex-1" title={sessionErrorTitle}>
+            {sessionErrorTitle}
           </span>
         ) : (
           <span className="truncate min-w-0 flex-1">{label}</span>
@@ -476,6 +500,9 @@ function TimelineEventRow({
               {connectFailedTitle}
               {connectFailedHintText ? `. ${connectFailedHintText}` : ""}
             </div>
+          )}
+          {sessionErrorTitle && (
+            <div className="mb-1 whitespace-normal">{sessionErrorTitle}</div>
           )}
           {Object.keys(payload).length > 0 ? (
             <div className="mb-1">{JSON.stringify(payload, null, 2)}</div>

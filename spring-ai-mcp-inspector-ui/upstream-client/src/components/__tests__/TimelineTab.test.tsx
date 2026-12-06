@@ -1078,6 +1078,45 @@ describe("TimelineTab SEP-2322 input_required chain", () => {
     expect(row).toHaveClass("bg-amber-950/30");
   });
 
+  // [spring-ai-mcp-inspector PATCH] Session-error row pin (issue #426): the
+  // collapsed title carries the verbatim typed SDK cap message ("Upstream
+  // error (Inbound SSE event exceeds ...)") and the row is red, distinct
+  // from connect-failure amber. The fixture mirrors
+  // McpTrafficRecorder.recordSessionError payload fields.
+  const SESSION_ERROR_EVENT: WireEvent = {
+    id: "evt-10",
+    correlationId: null,
+    sessionId: "s-1",
+    type: "MCP_SESSION_ERROR",
+    timestamp: "2026-11-27T12:00:10.000Z",
+    payload: {
+      errorClass: "sse_size_cap",
+      message:
+        "Inbound SSE event exceeds the maximum allowed size of 16777216 bytes",
+    },
+  };
+
+  it("renders MCP_SESSION_ERROR with the typed message in the title and red styling", async () => {
+    mockFetch([SESSION_ERROR_EVENT]);
+    renderTab();
+
+    // The collapsed title span holds the full "Upstream error (message)"
+    // title, so pin the exact textContent: dropping the message must fail.
+    const expectedTitle =
+      "Upstream error (Inbound SSE event exceeds the maximum allowed size of 16777216 bytes)";
+    const titleSpan = () =>
+      screen.getByText(
+        (_content, element) =>
+          element?.tagName === "SPAN" && element.textContent === expectedTitle,
+      );
+    await waitFor(() => expect(titleSpan()).toBeInTheDocument());
+
+    const row = screen.getByTestId("timeline-row");
+    expect(row).toHaveClass("text-red-400");
+    expect(row).toHaveClass("border-l-red-500");
+    expect(row).toHaveClass("bg-red-950/30");
+  });
+
   // [spring-ai-mcp-inspector PATCH] The client-side merge is the only source
   // of KEEP_ALIVE rows: /api/timeline never returns them (#235), so the
   // fixtures above pin row styling only. These tests render TimelineTab with
