@@ -79,7 +79,7 @@ public class TimelineAutoConfiguration {
 	@ConditionalOnProperty(prefix = "spring.ai.mcp.inspector.timeline", name = "traffic-enabled", havingValue = "true",
 			matchIfMissing = true)
 	public McpTrafficRecorder mcpInspectorMcpTrafficRecorder(final TimelineService timelineService) {
-		return new McpTrafficRecorder(timelineService);
+		return new McpTrafficRecorder(timelineService, this.properties.getTimeline().getMaxBodyBytes());
 	}
 
 	/**

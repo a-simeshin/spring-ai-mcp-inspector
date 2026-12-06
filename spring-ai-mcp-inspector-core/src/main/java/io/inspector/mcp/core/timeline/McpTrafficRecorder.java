@@ -16,6 +16,7 @@
 
 package io.inspector.mcp.core.timeline;
 
+import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -48,7 +49,20 @@ public final class McpTrafficRecorder {
 	/** Maximum number of pending request→response correlations before eviction. */
 	static final int MAX_PENDING_CORRELATIONS = 1000;
 
+	/**
+	 * Default cap on the stored body of one recorded frame, in UTF-8 bytes (the
+	 * {@code spring.ai.mcp.inspector.timeline.max-body-bytes} default).
+	 */
+	public static final long DEFAULT_MAX_BODY_BYTES = 64L * 1024;
+
 	private final TimelineService timelineService;
+
+	/**
+	 * Maximum stored body size in UTF-8 bytes; frames above it are stored as a
+	 * character-boundary prefix plus a truncation marker. Resolved once at construction
+	 * so recording threads always see one consistent cap.
+	 */
+	private final long maxBodyBytes;
 
 	/**
 	 * Pending request→response correlations, ordered by insertion. When the map exceeds
@@ -70,12 +84,31 @@ public final class McpTrafficRecorder {
 	private final Object pendingLock = new Object();
 
 	/**
-	 * Creates a new traffic recorder.
+	 * Creates a new traffic recorder with the default body-size cap.
 	 * @param timelineService the backing store (must not be {@code null})
 	 */
 	public McpTrafficRecorder(final TimelineService timelineService) {
+		this(timelineService, DEFAULT_MAX_BODY_BYTES);
+	}
+
+	/**
+	 * Creates a new traffic recorder with a body-size cap.
+	 * @param timelineService the backing store (must not be {@code null})
+	 * @param maxBodyBytes maximum stored body size in UTF-8 bytes; values {@code <= 0}
+	 * fall back to {@link #DEFAULT_MAX_BODY_BYTES} with a warning
+	 */
+	public McpTrafficRecorder(final TimelineService timelineService, final long maxBodyBytes) {
 		if (timelineService == null) {
 			throw new IllegalArgumentException("timelineService must not be null");
+		}
+		if (maxBodyBytes <= 0) {
+			LOG.warn(
+					"spring.ai.mcp.inspector.timeline.max-body-bytes={} is not positive; using the default of {} bytes",
+					maxBodyBytes, DEFAULT_MAX_BODY_BYTES);
+			this.maxBodyBytes = DEFAULT_MAX_BODY_BYTES;
+		}
+		else {
+			this.maxBodyBytes = maxBodyBytes;
 		}
 		this.timelineService = timelineService;
 		this.requestCorrelations = new LinkedHashMap<>() {
@@ -113,14 +146,18 @@ public final class McpTrafficRecorder {
 				storePending(new CorrelationKey(sessionId, id), correlationId, progressTokenOf(rawFrame),
 						requestedProtocolVersion);
 			}
+			final StoredFrame stored = storedFrameOf(rawFrame);
 			final TimelineEvent event = new TimelineEvent(UUID.randomUUID().toString(), correlationId, sessionId,
-					TimelineEventType.MCP_JSONRPC_REQUEST, Instant.now(), rawFrame);
+					TimelineEventType.MCP_JSONRPC_REQUEST, Instant.now(), stored.payload(), stored.truncated(),
+					stored.originalBodyBytes());
 			appendWithMdc(correlationId, event);
 		}
 		else if (message instanceof JSONRPCNotification) {
 			final String correlationId = UUID.randomUUID().toString();
+			final StoredFrame stored = storedFrameOf(rawFrame);
 			final TimelineEvent event = new TimelineEvent(UUID.randomUUID().toString(), correlationId, sessionId,
-					TimelineEventType.MCP_JSONRPC_NOTIFICATION, Instant.now(), rawFrame);
+					TimelineEventType.MCP_JSONRPC_NOTIFICATION, Instant.now(), stored.payload(), stored.truncated(),
+					stored.originalBodyBytes());
 			appendWithMdc(correlationId, event);
 		}
 		else {
@@ -164,8 +201,10 @@ public final class McpTrafficRecorder {
 			final JsonNode enrichedFrame = (pending != null && pending.requestedProtocolVersion() != null
 					&& rawFrame instanceof ObjectNode objFrame)
 							? enrichProtocolNegotiation(objFrame, pending.requestedProtocolVersion()) : rawFrame;
+			final StoredFrame stored = storedFrameOf(enrichedFrame);
 			final TimelineEvent event = new TimelineEvent(UUID.randomUUID().toString(), effectiveCorrelationId,
-					sessionId, TimelineEventType.MCP_JSONRPC_RESPONSE, Instant.now(), enrichedFrame);
+					sessionId, TimelineEventType.MCP_JSONRPC_RESPONSE, Instant.now(), stored.payload(),
+					stored.truncated(), stored.originalBodyBytes());
 			appendWithMdc(effectiveCorrelationId, event);
 		}
 		else if (message instanceof JSONRPCNotification notification) {
@@ -180,8 +219,10 @@ public final class McpTrafficRecorder {
 				return;
 			}
 			final String correlationId = UUID.randomUUID().toString();
+			final StoredFrame stored = storedFrameOf(rawFrame);
 			final TimelineEvent event = new TimelineEvent(UUID.randomUUID().toString(), correlationId, sessionId,
-					TimelineEventType.MCP_JSONRPC_NOTIFICATION, Instant.now(), rawFrame);
+					TimelineEventType.MCP_JSONRPC_NOTIFICATION, Instant.now(), stored.payload(), stored.truncated(),
+					stored.originalBodyBytes());
 			appendWithMdc(correlationId, event);
 		}
 		else {
@@ -211,8 +252,10 @@ public final class McpTrafficRecorder {
 			final JsonNode payload) {
 		final String correlationId = (originatingCorrelationId != null) ? originatingCorrelationId
 				: UUID.randomUUID().toString();
+		final StoredFrame stored = storedFrameOf(payload);
 		final TimelineEvent event = new TimelineEvent(UUID.randomUUID().toString(), correlationId, sessionId,
-				TimelineEventType.MCP_STREAM_EVENT, Instant.now(), payload);
+				TimelineEventType.MCP_STREAM_EVENT, Instant.now(), stored.payload(), stored.truncated(),
+				stored.originalBodyBytes());
 		appendWithMdc(correlationId, event);
 	}
 
@@ -426,6 +469,74 @@ public final class McpTrafficRecorder {
 	}
 
 	/**
+	 * Resolves the payload state to store for {@code rawFrame}: the frame itself when its
+	 * UTF-8 encoding fits {@link #maxBodyBytes}, otherwise a text node holding a
+	 * character-boundary prefix plus the {@code …[truncated: prefix X of N bytes]}
+	 * marker. Frames at or below the cap are stored exactly as received.
+	 * @param rawFrame the raw frame (may be {@code null})
+	 * @return the stored payload state (never {@code null})
+	 */
+	private StoredFrame storedFrameOf(final JsonNode rawFrame) {
+		if (rawFrame == null) {
+			return StoredFrame.NULL_FRAME;
+		}
+		final byte[] frameBytes = rawFrame.toString().getBytes(StandardCharsets.UTF_8);
+		if (frameBytes.length <= this.maxBodyBytes) {
+			return new StoredFrame(rawFrame, false, null);
+		}
+		// Round-trip through UTF-8 so the prefix and the marker quote sizes of the
+		// exact text that gets stored (lone surrogates are replaced, not measured).
+		final String json = new String(frameBytes, StandardCharsets.UTF_8);
+		final String prefix = utf8PrefixOf(json, this.maxBodyBytes);
+		final long prefixBytes = prefix.getBytes(StandardCharsets.UTF_8).length;
+		final String marker = "…[truncated: prefix " + prefixBytes + " of " + frameBytes.length + " bytes]";
+		return new StoredFrame(JsonNodeFactory.instance.stringNode(prefix + marker), true, (long) frameBytes.length);
+	}
+
+	/**
+	 * Returns the longest prefix of {@code text} whose UTF-8 encoding is at most
+	 * {@code maxBytes} bytes, cutting at code-point boundaries so surrogate pairs and
+	 * multi-byte characters are never split.
+	 * @param text the full text (never {@code null})
+	 * @param maxBytes the maximum number of UTF-8 bytes to keep
+	 * @return the prefix (never {@code null})
+	 */
+	private static String utf8PrefixOf(final String text, final long maxBytes) {
+		long bytes = 0;
+		int index = 0;
+		while (index < text.length()) {
+			final int codePoint = text.codePointAt(index);
+			final int width = utf8ByteWidth(codePoint);
+			if (bytes + width > maxBytes) {
+				break;
+			}
+			bytes += width;
+			index += Character.charCount(codePoint);
+		}
+		return text.substring(0, index);
+	}
+
+	/**
+	 * Returns the number of UTF-8 bytes {@code codePoint} encodes. Surrogate code points
+	 * report their CESU-8 width of {@code 3}, which only ever over-counts malformed input
+	 * and keeps the prefix on the safe side of the cap.
+	 * @param codePoint the code point to measure
+	 * @return {@code 1}, {@code 2}, {@code 3} or {@code 4}
+	 */
+	private static int utf8ByteWidth(final int codePoint) {
+		if (codePoint < 0x80) {
+			return 1;
+		}
+		if (codePoint < 0x800) {
+			return 2;
+		}
+		if (codePoint < 0x10000) {
+			return 3;
+		}
+		return 4;
+	}
+
+	/**
 	 * A session-scoped correlation key. Uses {@code (sessionId, requestId)} so that two
 	 * proxy sessions with the same JSON-RPC id do not collide.
 	 *
@@ -452,6 +563,20 @@ public final class McpTrafficRecorder {
 	 * initialize params, or {@code null} for non-initialize requests
 	 */
 	record PendingCorrelation(String correlationId, String progressToken, String requestedProtocolVersion) {
+
+	}
+
+	/**
+	 * The payload state resolved for a raw frame before it is stored.
+	 *
+	 * @param payload the node to store (the frame itself, or the truncated prefix text)
+	 * @param truncated whether {@code payload} is a truncation prefix
+	 * @param originalBodyBytes the UTF-8 size of the original frame in bytes, set only
+	 * when {@code truncated}
+	 */
+	private record StoredFrame(JsonNode payload, boolean truncated, Long originalBodyBytes) {
+
+		static final StoredFrame NULL_FRAME = new StoredFrame(null, false, null);
 
 	}
 

@@ -24,6 +24,7 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.boot.context.properties.NestedConfigurationProperty;
 
 import io.inspector.mcp.core.proxy.ProxyConnectionBudgets;
+import io.inspector.mcp.core.timeline.McpTrafficRecorder;
 
 /**
  * Configuration properties for the Spring AI MCP Inspector.
@@ -540,6 +541,15 @@ public class McpInspectorProperties {
 		private int capacity = 1000;
 
 		/**
+		 * Maximum stored size of a single recorded frame body in UTF-8 bytes
+		 * ({@code spring.ai.mcp.inspector.timeline.max-body-bytes}). Frames larger than
+		 * this are stored as a character-boundary prefix plus a truncation marker, and
+		 * the event carries the original byte count. Default {@code 65536} (64 KiB).
+		 * Values {@code <= 0} fall back to the default with a warning.
+		 */
+		private long maxBodyBytes = McpTrafficRecorder.DEFAULT_MAX_BODY_BYTES;
+
+		/**
 		 * Queue size for the async Logback appender. Default {@code 1024}.
 		 */
 		private int appenderQueueSize = 1024;
@@ -603,6 +613,14 @@ public class McpInspectorProperties {
 
 		public void setCapacity(final int capacity) {
 			this.capacity = capacity;
+		}
+
+		public long getMaxBodyBytes() {
+			return this.maxBodyBytes;
+		}
+
+		public void setMaxBodyBytes(final long maxBodyBytes) {
+			this.maxBodyBytes = maxBodyBytes;
 		}
 
 		public int getAppenderQueueSize() {

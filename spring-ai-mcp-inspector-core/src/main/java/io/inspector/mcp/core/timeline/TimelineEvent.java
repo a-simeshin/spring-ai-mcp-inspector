@@ -37,11 +37,34 @@ import tools.jackson.databind.node.ObjectNode;
  * @param sessionId proxy session identifier (may be {@code null})
  * @param type event type discriminator (never {@code null})
  * @param timestamp instant when the event occurred (never {@code null})
- * @param payload JSON payload of the message (may be {@code null})
+ * @param payload JSON payload of the message (may be {@code null}); a frame larger than
+ * the recorded-body cap is stored as a text node holding the kept prefix plus the
+ * truncation marker
+ * @param truncated whether {@code payload} is a truncation prefix of the original frame;
+ * {@code false} on events recorded without the cap, {@code null} on legacy events read
+ * back from before the field existed
+ * @param originalBodyBytes the UTF-8 size of the original frame in bytes, set only when
+ * {@code truncated}; {@code null} on events without truncation metadata
  * @author Artem Simeshin
  */
 public record TimelineEvent(String id, String correlationId, String sessionId, TimelineEventType type,
-		Instant timestamp, JsonNode payload) {
+		Instant timestamp, JsonNode payload, Boolean truncated, Long originalBodyBytes) {
+
+	/**
+	 * Creates an event without truncation metadata (the legacy shape, still used for
+	 * bounded payloads such as log events and provenance records).
+	 * @param id unique event identifier (never {@code null})
+	 * @param correlationId correlation identifier linking paired request/response or a
+	 * group of related events (may be {@code null})
+	 * @param sessionId proxy session identifier (may be {@code null})
+	 * @param type event type discriminator (never {@code null})
+	 * @param timestamp instant when the event occurred (never {@code null})
+	 * @param payload the JSON payload of the message (may be {@code null})
+	 */
+	public TimelineEvent(final String id, final String correlationId, final String sessionId,
+			final TimelineEventType type, final Instant timestamp, final JsonNode payload) {
+		this(id, correlationId, sessionId, type, timestamp, payload, Boolean.FALSE, null);
+	}
 
 	/**
 	 * Compact constructor with null-safety.

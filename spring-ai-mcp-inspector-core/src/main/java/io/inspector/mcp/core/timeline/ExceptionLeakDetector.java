@@ -194,7 +194,7 @@ public final class ExceptionLeakDetector {
 				final ObjectNode copy = payload.deepCopy();
 				copy.set(LEAK_KEY, toLeakNode(match));
 				enriched.add(new TimelineEvent(event.id(), event.correlationId(), event.sessionId(), event.type(),
-						event.timestamp(), copy));
+						event.timestamp(), copy, event.truncated(), event.originalBodyBytes()));
 			}
 			else {
 				enriched.add(event);
