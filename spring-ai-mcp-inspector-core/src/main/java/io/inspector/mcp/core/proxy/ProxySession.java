@@ -307,6 +307,16 @@ public final class ProxySession {
 	private boolean answerFrameDeliveryInProgress;
 
 	/**
+	 * Test-only seam, never set in production: run by the ordinary exit of
+	 * {@link #drainAnswerFrameDeliveries(JsonNode)} right after the drainer released its
+	 * ownership and before the exit completes. A test parks the exiting drainer here to
+	 * race a successor claim into the handoff window, which no external thread can
+	 * otherwise reach. The test sets it before starting any emission on that session and
+	 * never clears it afterwards (sessions are test-local).
+	 */
+	Runnable answerFrameDrainerReleaseProbe;
+
+	/**
 	 * Frames routed into the {@code targetToBrowser} replay sink, keyed by frame
 	 * identity, mapped to the frame's index in the total order of successful
 	 * publications. Swept on every publication and consumption so it never holds more
@@ -580,16 +590,24 @@ public final class ProxySession {
 	 * inside the replay buffer, and rolling it back could let a still replayable frame be
 	 * offered twice), and the remaining accepted frames are still delivered. Only a fatal
 	 * exit (an {@link Error} from the callback or the bookkeeping) leaves the loop, and
-	 * its {@code finally} releases the flag and drops whatever stayed queued so nothing
-	 * strands behind a dead drainer; queued frames hold no ledger entries yet
-	 * (publication happens at poll time), so clearing them matches the ledger with the
-	 * sink.
+	 * the fatal cleanup runs only when the exiting invocation still owns the drainer: the
+	 * ordinary exit drops ownership in the same critical section as the release and
+	 * touches no shared state afterwards, so a successor that claimed the drain behind a
+	 * normal handoff keeps its flag and its accepted queue. The fatal path drops whatever
+	 * stayed queued so nothing strands behind a dead drainer; queued frames hold no
+	 * ledger entries yet (publication happens at poll time), so clearing them matches the
+	 * ledger with the sink.
 	 * @param ownFrame the frame of the calling emitter whose acceptance is reported
 	 * @return whether {@code ownFrame} was accepted; {@code true} when close() dropped it
 	 * from the queue before delivery
 	 */
 	private boolean drainAnswerFrameDeliveries(final JsonNode ownFrame) {
 		boolean ownFrameAccepted = true;
+		// Whether THIS invocation still owns the drainer: claimed in
+		// emitFromTarget(JsonNode), dropped together with the flag at the
+		// empty-queue release. Only an invocation that still owns the drainer at
+		// exit may run the fatal cleanup.
+		boolean ownsDrainer = true;
 		try {
 			while (true) {
 				final JsonNode pending;
@@ -600,10 +618,12 @@ public final class ProxySession {
 						// section:
 						// any frame accepted after this point sees the flag false and
 						// claims the drain itself, so no accepted frame can strand
-						// between
-						// the check and the release.
+						// between the check and the release. Ownership is dropped with
+						// the flag: past this handoff a successor can own the drain,
+						// and the ordinary exit performs no shared cleanup anymore.
 						this.answerFrameDeliveryInProgress = false;
-						return ownFrameAccepted;
+						ownsDrainer = false;
+						break;
 					}
 					// Publish BEFORE delivering: once appended, the frame is visible to
 					// subscribers, so its replay-ledger entry must already exist for any
@@ -651,14 +671,25 @@ public final class ProxySession {
 					LOG.debug("proxy[{}] target frame delivery failed: {}", this.sessionId, ex.toString());
 				}
 			}
+			// Test-only seam (never set in production): parks the exiting drainer
+			// after the ownership release and before the fatal-exit safety net, so a
+			// test can claim the drain behind this exit and prove the successor's
+			// ownership survives the predecessor's exit path.
+			if (this.answerFrameDrainerReleaseProbe != null) {
+				this.answerFrameDrainerReleaseProbe.run();
+			}
 		}
 		finally {
 			// Fatal-exit safety net only (an Error from the delivery callback or the
-			// bookkeeping): release the flag and drop what stayed queued so already
-			// accepted frames never strand behind a dead drainer. The ordinary path
-			// released the flag inside the loop, so this is a no-op there.
-			synchronized (this.answerFrameLock) {
-				if (this.answerFrameDeliveryInProgress) {
+			// bookkeeping): an invocation that exits exceptionally still owns the
+			// drainer, because the ordinary exit dropped ownership in the same
+			// critical section as the release, so releasing here can never clobber
+			// a successor. The fatal path drops whatever stayed queued so nothing
+			// strands behind a dead drainer; queued frames hold no ledger entries
+			// yet (publication happens at poll time), so clearing them matches the
+			// ledger with the sink.
+			if (ownsDrainer) {
+				synchronized (this.answerFrameLock) {
 					this.answerFrameDeliveryInProgress = false;
 					LOG.debug("proxy[{}] drainer died, dropping {} frames still queued", this.sessionId,
 							this.pendingAnswerFrameDeliveries.size());
@@ -666,6 +697,7 @@ public final class ProxySession {
 				}
 			}
 		}
+		return ownFrameAccepted;
 	}
 
 	/**

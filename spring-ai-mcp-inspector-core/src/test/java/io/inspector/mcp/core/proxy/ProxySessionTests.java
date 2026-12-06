@@ -22,6 +22,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -851,6 +852,116 @@ class ProxySessionTests {
 				.blockOptional(Duration.ofSeconds(2));
 			assertThat(delivered).as("an accepted frame must complete without future arrivals").isPresent();
 			assertThat(delivered.get()).isSameAs(second);
+			session.close();
+		}
+
+		@Test
+		@Story("Replayed answer consumption")
+		@Severity(SeverityLevel.CRITICAL)
+		@Description("a successor that claims the drain behind a predecessor's ordinary exit "
+				+ "keeps its ownership and its accepted frames: the predecessor's exit path "
+				+ "performs no shared cleanup after the ownership release")
+		void emitFromTarget_successorClaimingBehindNormalHandoff_keepsOwnershipAndAcceptedFrames() throws Exception {
+			final Sinks.Many<JsonNode> targetToBrowser = Sinks.many().replay().limit(ProxySession.REPLAY_BUFFER_LIMIT);
+			final McpClientTransport transport = mock(McpClientTransport.class);
+			given(transport.closeGracefully()).willReturn(Mono.empty());
+			final ProxySession session = new ProxySession("s-handoff-ownership", transport,
+					Sinks.many().unicast().onBackpressureBuffer(), targetToBrowser);
+			// the release probe parks a drainer after its ownership release; no
+			// external thread can reach that window otherwise
+			final CountDownLatch releaseProbeEntered = new CountDownLatch(1);
+			final CountDownLatch releaseProbeGo = new CountDownLatch(1);
+			final CountDownLatch successorDeliveryEntered = new CountDownLatch(1);
+			final CountDownLatch successorDeliveryRelease = new CountDownLatch(1);
+			session.answerFrameDrainerReleaseProbe = () -> {
+				releaseProbeEntered.countDown();
+				try {
+					releaseProbeGo.await(10, TimeUnit.SECONDS);
+				}
+				catch (final InterruptedException ex) {
+					Thread.currentThread().interrupt();
+				}
+			};
+			final List<Integer> delivered = new CopyOnWriteArrayList<>();
+			session.targetToBrowser().asFlux().subscribe(new Subscriber<JsonNode>() {
+
+				@Override
+				public void onSubscribe(final Subscription s) {
+					s.request(Long.MAX_VALUE);
+				}
+
+				@Override
+				public void onNext(final JsonNode frame) {
+					final int id = frame.get("id").intValue();
+					delivered.add(id);
+					if (id == 2) {
+						// park the successor's drainer mid-delivery so frames accepted
+						// behind it are still queued when the predecessor's exit
+						// completes
+						successorDeliveryEntered.countDown();
+						try {
+							successorDeliveryRelease.await(10, TimeUnit.SECONDS);
+						}
+						catch (final InterruptedException ex) {
+							Thread.currentThread().interrupt();
+						}
+					}
+				}
+
+				@Override
+				public void onError(final Throwable t) {
+					// nothing expected here
+				}
+
+				@Override
+				public void onComplete() {
+					// nothing expected here
+				}
+			});
+			final JsonNode first = ProxySessionTests.this.mapper.createObjectNode().put("id", 1);
+			final JsonNode second = ProxySessionTests.this.mapper.createObjectNode().put("id", 2);
+			final JsonNode third = ProxySessionTests.this.mapper.createObjectNode().put("id", 3);
+			final JsonNode fourth = ProxySessionTests.this.mapper.createObjectNode().put("id", 4);
+
+			// when: the predecessor drains its own frame to an empty queue; the probe
+			// parks it after the ownership release, with the exit not yet complete
+			final AtomicBoolean firstAccepted = new AtomicBoolean();
+			final Thread predecessor = new Thread(() -> firstAccepted.set(session.emitFromTarget(first)));
+			predecessor.start();
+			assertThat(releaseProbeEntered.await(5, TimeUnit.SECONDS))
+				.as("the predecessor must be parked after its ownership release")
+				.isTrue();
+
+			// a successor claims the released drain and parks mid-delivery
+			final AtomicBoolean secondAccepted = new AtomicBoolean();
+			final Thread successor = new Thread(() -> secondAccepted.set(session.emitFromTarget(second)));
+			successor.start();
+			assertThat(successorDeliveryEntered.await(5, TimeUnit.SECONDS))
+				.as("the successor must have claimed the drain and be parked in delivery")
+				.isTrue();
+
+			// frames accepted behind the parked successor stay queued while the
+			// predecessor is still inside its exit path
+			assertThat(session.emitFromTarget(third)).as("third frame accepted").isTrue();
+			assertThat(session.emitFromTarget(fourth)).as("fourth frame accepted").isTrue();
+
+			// the predecessor finishes its exit with a successor already owning the drain
+			releaseProbeGo.countDown();
+			predecessor.join(TimeUnit.SECONDS.toMillis(5));
+			assertThat(predecessor.isAlive()).as("the predecessor finished").isFalse();
+			assertThat(firstAccepted.get()).as("the predecessor's frame was accepted").isTrue();
+
+			// the successor drains its own frame and everything accepted behind it
+			successorDeliveryRelease.countDown();
+			successor.join(TimeUnit.SECONDS.toMillis(5));
+			assertThat(successor.isAlive()).as("the successor finished").isFalse();
+			assertThat(secondAccepted.get()).as("the successor's frame was accepted").isTrue();
+
+			// then: a predecessor's exit that resets the flag or clears the queue while
+			// a successor owns the drain used to discard exactly these queued frames
+			assertThat(delivered).as("every accepted frame delivered exactly once")
+				.containsExactlyInAnyOrder(1, 2, 3, 4);
+			assertThat(delivered).doesNotHaveDuplicates();
 			session.close();
 		}
 
