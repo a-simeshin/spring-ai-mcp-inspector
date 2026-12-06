@@ -1,0 +1,19 @@
+spring-ai-mcp-inspector-ui/upstream-client/src/components/TimelineTab.tsx,
+spring-ai-mcp-inspector-ui/upstream-client/src/components/__tests__/TimelineTab.test.tsx
+(issue #426, PR #469 review follow-up): render the proxy's session-scoped upstream
+error events. The local TimelineEventType union gains MCP_SESSION_ERROR (mirrors
+io.inspector.mcp.core.timeline.TimelineEventType.MCP_SESSION_ERROR, recorded by
+McpTrafficRecorder.recordSessionError when the session transport surfaces the SDK's
+typed SSE size-cap McpTransportException), rows are styled in the red family
+(text-red-400 / border-l-red-500 / bg-red-950/30, distinct from connect-failure
+amber), and the collapsed title carries "Upstream error (<verbatim typed SDK
+message>)" with the same title repeated above the raw payload when the row is
+expanded.
+
+Covered by src/components/__tests__/TimelineTab.test.tsx (the MCP_SESSION_ERROR row
+pin: verbatim title, red classes) and live by the demo-webmvc
+InspectorUiIT$TimelineSessionError Selenide IT (real browser: collapsed and
+expanded captures; the session-scoped recorder query returns the event, proving
+the message belongs to the affected session; the fixture injects the verbatim
+mcp-core 2.1.0 message through the production recording API, no oversized payload
+is ever sent).
