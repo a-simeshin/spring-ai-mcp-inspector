@@ -44,8 +44,10 @@ export const ToolHealthPanel = ({
   const pollingRef = useRef<ReturnType<typeof setInterval> | null>(null);
   // Monotonic token of the latest poll: the interval fires every POLL_MS even
   // while an earlier request is still in flight, so responses can complete out
-  // of order. Only the most recent request may write panel state (stats,
-  // errors and the 404 stop included); a superseded response is dropped.
+  // of order, and a slow body can resolve even later than its headers. The
+  // token is checked when a response arrives and again after its body parses;
+  // only the most recent request may write panel state (stats, errors and the
+  // 404 stop included), a superseded response is dropped.
   const fetchSeqRef = useRef(0);
 
   const fetchToolHealth = async () => {
@@ -73,6 +75,12 @@ export const ToolHealthPanel = ({
       }
       if (res.ok) {
         const data = (await res.json()) as ToolHealthStat[];
+        if (seq !== fetchSeqRef.current) {
+          // Re-check after the body parsed: a slow body can complete after a
+          // newer poll already rendered, and the stale snapshot must not
+          // overwrite it any more than a stale response could.
+          return;
+        }
         setStats(data);
         setFetchError(null);
       } else if (res.status === 404) {

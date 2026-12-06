@@ -204,6 +204,48 @@ describe("ToolHealthPanel", () => {
     expect(screen.queryByTestId("tool-health-empty")).not.toBeInTheDocument();
   });
 
+  it("drops a stale poll body that resolves after a newer snapshot rendered", async () => {
+    // Delayed-body variant of the overlap: the first response's headers
+    // arrive while it is still the latest request (its seq check passes),
+    // but its json() body stays pending across the next poll. Releasing that
+    // body after the newer snapshot already rendered must not overwrite it.
+    jest.useFakeTimers();
+    let resolveStaleBody: (value: ToolHealthStat[]) => void = () => {};
+    const fetchMock = jest
+      .fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: () =>
+          new Promise<ToolHealthStat[]>((resolve) => {
+            resolveStaleBody = resolve;
+          }),
+      })
+      .mockResolvedValueOnce({ ok: true, status: 200, json: async () => [STAT_ERROR_TOOL] });
+    (global as unknown as { fetch: jest.Mock }).fetch = fetchMock;
+    render(<ToolHealthPanel onFilterTool={jest.fn()} />);
+
+    // Flush microtasks: the first poll's headers land and pass the in-flight
+    // check; its json() body is still pending, so the empty state shows.
+    await act(async () => {});
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId("tool-health-empty")).toBeInTheDocument();
+
+    // The interval tick starts a newer poll, which completes and renders.
+    await act(async () => {
+      jest.advanceTimersByTime(3000);
+    });
+    await waitFor(() => expect(screen.getByTestId("tool-health-row-errorTool")).toBeInTheDocument());
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+
+    // The stale body completes last with an older snapshot: dropped.
+    await act(async () => {
+      resolveStaleBody([]);
+    });
+    expect(screen.getByTestId("tool-health-row-errorTool")).toBeInTheDocument();
+    expect(screen.queryByTestId("tool-health-empty")).not.toBeInTheDocument();
+  });
+
   it("ignores a stale poll failure once a newer poll already succeeded", async () => {
     // Same overlap, failure side: a late network error from a superseded
     // request must not surface after the newer snapshot has rendered.
