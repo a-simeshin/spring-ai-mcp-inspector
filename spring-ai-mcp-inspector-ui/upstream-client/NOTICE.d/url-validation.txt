@@ -18,3 +18,16 @@ feedback and no connect request is issued. Covered by
 src/__tests__/App.sidebarConnectValidation.test.tsx and
 src/__tests__/App.emptyStateConnect.test.tsx (toast payload pinned on
 both Connect buttons).
+
+2026-12-06 (issue #433 rework): in a real browser the Connect click on a
+focused URL field started with pointerdown, blurred the input, and the
+blur handler set the URL error, which disabled both Connect CTAs before
+the click was delivered; the validating handler never ran and the
+rejection toast never fired. Fix: onMouseDown preventDefault on both
+CTAs (the sidebar CTA in src/components/Sidebar.tsx and the empty-state
+canvas CTA in src/App.tsx) keeps focus in the field, so the click
+reaches handleConnectRequest and the rejection surfaces as the toast
+plus the inline error. The sidebar inline error also carries
+data-testid=sidebar-url-error to anchor the demo E2E regression IT
+(InspectorUiIT$MalformedUrl: real-browser click on both Connect
+buttons; red on the pre-fix head, green with this fix).

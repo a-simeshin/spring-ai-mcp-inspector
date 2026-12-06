@@ -2903,9 +2903,11 @@ const App = () => {
                   as the sidebar CTA, so an empty or invalid server URL
                   disables the button and shows the URL validation error
                   instead of connecting. */}
+              {/* [spring-ai-mcp-inspector PATCH] issue #433: preventDefault on mousedown keeps focus in the URL field; otherwise the blur handler disables this button before the browser delivers the click, and the rejection toast never fires. */}
               <Button
                 data-testid="empty-state-connect-button"
                 onClick={handleConnectRequest}
+                onMouseDown={(e) => e.preventDefault()}
                 disabled={
                   (transportType !== "stdio" && !!urlError) ||
                   (connectionType === "proxy" && !!timeoutError)

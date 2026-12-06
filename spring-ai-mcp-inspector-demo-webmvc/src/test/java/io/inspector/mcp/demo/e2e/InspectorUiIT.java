@@ -51,6 +51,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.openqa.selenium.Keys;
 import org.openqa.selenium.WebDriver;
 import org.openqa.selenium.chrome.ChromeDriver;
 import org.openqa.selenium.chrome.ChromeOptions;
@@ -729,6 +730,96 @@ class InspectorUiIT {
 			// The Restart/Reconnect testid disappears, the bare Connect button reappears.
 			$("[data-testid=connect-button]").shouldNotBe(visible, Duration.ofSeconds(10));
 			connectButton().shouldBe(visible);
+		}
+
+	}
+
+	// =====================================================================
+	// A1b. Malformed URL + real click on a focused field (issue #433). The
+	// blur handler disables both Connect CTAs mid-gesture, so a click that
+	// starts on an enabled button can be swallowed before the validating
+	// handler runs and the rejection toast never fires. This regression IT
+	// types into the focused field and uses a real browser click, exactly
+	// like the manual repro from the issue.
+	// =====================================================================
+
+	@Nested
+	@DisplayName("Malformed URL: real click on each Connect CTA with the field focused")
+	@TestInstance(TestInstance.Lifecycle.PER_CLASS)
+	class MalformedUrl {
+
+		/** Each test boots a fresh app: clean up after every method. */
+		@AfterEach
+		void tearDown() {
+			stopApp();
+		}
+
+		/**
+		 * Seeds a malformed URL so the field is focused at click time, like a user who
+		 * has just finished typing. setReactInputValue seeds a stable input node (the
+		 * sseUrl ternary swaps the input's DOM node when the value flips between empty
+		 * and non-empty, and Selenide keystroke typing loses characters on that swap); a
+		 * real click then focuses the field and the final character is typed with real
+		 * key events.
+		 */
+		private void typeMalformedUrlWithFocusedField() {
+			setReactInputValue("[data-testid=sse-url-input]", "notaur");
+			$("[data-testid=sse-url-input]").shouldBe(visible).click();
+			$("[data-testid=sse-url-input]").sendKeys(Keys.END, "l");
+			// No validation has run yet (no blur): both CTAs are enabled and
+			// no rejection toast is on the stack.
+			$("[data-testid=toast-stack]").shouldNotHave(text("Invalid server URL"));
+		}
+
+		@Test
+		@Story("Connect")
+		@Severity(SeverityLevel.CRITICAL)
+		@Description("A real click on the sidebar CTA with a malformed URL typed into the focused field still reaches the validating handler: the Invalid server URL toast fires, the inline error is preserved and no connect request is issued.")
+		@DisplayName("malformedUrlSidebarCtaFocusedField: real click shows toast, keeps inline error, does not connect")
+		void malformedUrl_focusedField_sidebarCta_showsToastAndBlocksConnect() {
+			// given
+			startApp(new Combo("sse"));
+			open("/mcp-inspector/index.html");
+			$("[data-testid=sidebar-connect-button]").shouldBe(visible, Duration.ofSeconds(15));
+			typeMalformedUrlWithFocusedField();
+
+			// when: a real browser click on the enabled sidebar CTA while the
+			// URL field still has focus (pointerdown, blur, then click)
+			$("[data-testid=sidebar-connect-button]").click();
+
+			// then: the click reaches the shared validating handler
+			$("[data-testid=toast-stack]").shouldBe(visible, Duration.ofSeconds(5))
+				.shouldHave(text("Invalid server URL"));
+			// inline feedback is preserved alongside the toast
+			$("[data-testid=sidebar-url-error]").shouldBe(visible).shouldHave(text("URL must start with http://"));
+			// no connect request: the app stays in the pre-connect branch
+			$("[data-testid=connect-button]").shouldNotBe(visible);
+		}
+
+		@Test
+		@Story("Connect")
+		@Severity(SeverityLevel.CRITICAL)
+		@Description("The same real-click contract for the empty-state canvas CTA: the Invalid server URL toast fires, the inline error next to the CTA is preserved and no connect request is issued.")
+		@DisplayName("malformedUrlEmptyStateCtaFocusedField: real click shows toast, keeps inline error, does not connect")
+		void malformedUrl_focusedField_emptyStateCta_showsToastAndBlocksConnect() {
+			// given
+			startApp(new Combo("sse"));
+			open("/mcp-inspector/index.html");
+			$("[data-testid=empty-state-connect-button]").shouldBe(visible, Duration.ofSeconds(15));
+			typeMalformedUrlWithFocusedField();
+
+			// when: a real browser click on the enabled canvas CTA while the
+			// URL field still has focus
+			$("[data-testid=empty-state-connect-button]").click();
+
+			// then: the click reaches the shared validating handler
+			$("[data-testid=toast-stack]").shouldBe(visible, Duration.ofSeconds(5))
+				.shouldHave(text("Invalid server URL"));
+			// inline feedback is preserved next to the canvas CTA
+			$("[data-testid=empty-state-url-error]").shouldBe(visible).shouldHave(text("URL must start with http://"));
+			// no connect request: the app stays in the empty state
+			$("[data-testid=connect-button]").shouldNotBe(visible);
+			$("[data-testid=empty-state-connect-button]").shouldBe(visible);
 		}
 
 	}
