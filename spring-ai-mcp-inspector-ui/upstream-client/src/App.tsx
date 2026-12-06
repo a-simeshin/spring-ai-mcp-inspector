@@ -816,6 +816,12 @@ const App = () => {
   // is unknown to the inspector and would 404 (#235).
   const keepAlive = useKeepAlive(proxySessionId);
 
+  // [spring-ai-mcp-inspector PATCH] Confirmed overwrites of saved
+  // connections report the replacement in a toast (#306). The single
+  // useToast() declaration lives above its first caller
+  // (handleSaveConnection); handleConnectRequest (#433) reuses it.
+  const { toast } = useToast();
+
   const handleSaveConnection = useCallback(
     (name: string): SavedConnection | undefined => {
       const draft = stripSecrets({
@@ -838,9 +844,20 @@ const App = () => {
         (c) => c.id === activeConnectionId,
       );
       let targetId: string | undefined;
+      let overwritesExisting = false;
       if (activeConnection && name === activeConnection.name) {
         // Same name as the active connection: update in-place.
+        // [spring-ai-mcp-inspector PATCH] Ask before replacing the active
+        // entry (#306): this branch used to overwrite it silently, with no
+        // confirm and no notification. Declining returns without writing
+        // to localStorage, so the stored entry stays untouched.
+        if (
+          !window.confirm(`Connection "${name}" already exists. Overwrite?`)
+        ) {
+          return undefined;
+        }
         targetId = activeConnectionId;
+        overwritesExisting = true;
       } else {
         // New name: check for collision with a different entry.
         const existing = findConnectionByName(name);
@@ -851,6 +868,7 @@ const App = () => {
             return undefined;
           }
           targetId = existing.id;
+          overwritesExisting = true;
         }
         // else no collision: targetId undefined -> creates a new entry.
       }
@@ -882,6 +900,15 @@ const App = () => {
       }
       setActiveConnectionId(saved.id);
       setSavedConnections(loadSavedConnections());
+      if (overwritesExisting) {
+        // [spring-ai-mcp-inspector PATCH] A confirmed overwrite states that
+        // the previous entry was replaced (#306).
+        toast({
+          title: "Saved Connection",
+          description: `Connection "${name}" replaced the previous entry.`,
+          variant: "default",
+        });
+      }
       return saved;
     },
     [
@@ -896,6 +923,7 @@ const App = () => {
       activeConnectionId,
       activeHistoryConnectionId,
       historyKeyForConnection,
+      toast,
     ],
   );
 
@@ -1190,7 +1218,6 @@ const App = () => {
   // [spring-ai-mcp-inspector PATCH] issue #433: a Connect click rejected
   // by validateServerUrl must name the problem in a toast, not only in
   // the input's inline error, so the rejection is never a silent dead end.
-  const { toast } = useToast();
   const handleConnectRequest = useCallback(() => {
     if (transportType !== "stdio") {
       setUrlTouched(true);
