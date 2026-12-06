@@ -26,6 +26,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -656,6 +657,94 @@ class ProxySessionTests {
 		private static boolean matchesNumericId(final JsonNode frame, final int expected) {
 			final JsonNode id = frame.get("id");
 			return (id != null) && id.canConvertToInt() && (id.intValue() == expected);
+		}
+
+	}
+
+	@Nested
+	@DisplayName("close() progress under a stalled delivery callback")
+	class CloseSignalProgress {
+
+		@Test
+		@Story("Session shutdown")
+		@Severity(SeverityLevel.CRITICAL)
+		@Description("the lock-free close signal completes while the WebMVC-shaped delivery "
+				+ "callback (synchronous SseEmitter.send) is still parked in memory")
+		void closeSignal_completesWhileWebMvcShapedDeliveryCallbackIsParked() throws Exception {
+			this.runParkedDeliveryShutdownProbe("s-close-signal-mvc", false);
+		}
+
+		@Test
+		@Story("Session shutdown")
+		@Severity(SeverityLevel.CRITICAL)
+		@Description("the lock-free close signal completes while the WebFlux-shaped delivery "
+				+ "callback (stream writer on the emitting thread) is still parked in memory")
+		void closeSignal_completesWhileWebFluxShapedDeliveryCallbackIsParked() throws Exception {
+			this.runParkedDeliveryShutdownProbe("s-close-signal-flux", true);
+		}
+
+		/**
+		 * Pins the shutdown invariant: progress of the close signal must not depend on a
+		 * delivery callback. Both proxy stacks deliver upstream frames through subscriber
+		 * callbacks that run synchronously inside {@code targetToBrowser.tryEmitNext} on
+		 * the emitting thread (WebMVC: {@code StreamableHttpProxyController.sendEvent}
+		 * writes to the servlet response; WebFlux: {@code ProxyHandler} maps the frame
+		 * and writes the stream), so a slow client parks the emitting thread
+		 * mid-delivery. The controlled in-memory callback below parks the same way, and
+		 * the close signal must still complete while the delivery stays parked.
+		 */
+		private void runParkedDeliveryShutdownProbe(final String sessionId, final boolean webFluxShape)
+				throws Exception {
+			// given: the shared replay limit, exactly as both proxy stacks build the
+			// sink, and a browser-facing subscriber whose in-memory delivery parks
+			final int limit = ProxySession.REPLAY_BUFFER_LIMIT;
+			final Sinks.Many<JsonNode> targetToBrowser = Sinks.many().replay().limit(limit);
+			final McpClientTransport transport = mock(McpClientTransport.class);
+			given(transport.closeGracefully()).willReturn(Mono.empty());
+			final ProxySession session = new ProxySession(sessionId, transport,
+					Sinks.many().unicast().onBackpressureBuffer(), targetToBrowser);
+			final CountDownLatch deliveryEntered = new CountDownLatch(1);
+			final CountDownLatch releaseDelivery = new CountDownLatch(1);
+			session.targetToBrowser().asFlux().subscribe((frame) -> {
+				if (webFluxShape) {
+					// the WebFlux writer serialises the frame before the write
+					ProxySessionTests.this.mapper.writeValueAsString(frame);
+				}
+				deliveryEntered.countDown();
+				try {
+					releaseDelivery.await(10, TimeUnit.SECONDS);
+				}
+				catch (final InterruptedException ex) {
+					Thread.currentThread().interrupt();
+				}
+			});
+			final JsonNode answer = ProxySessionTests.this.mapper.createObjectNode().put("id", 1);
+			final AtomicBoolean accepted = new AtomicBoolean();
+			final Thread emitter = new Thread(() -> accepted.set(session.emitFromTarget(answer)));
+			emitter.start();
+			assertThat(deliveryEntered.await(5, TimeUnit.SECONDS))
+				.as("the emitting thread must be parked inside the delivery callback")
+				.isTrue();
+
+			// when: the session closes while the delivery callback is still parked
+			final Thread closer = new Thread(session::close);
+			closer.start();
+
+			// then: the close signal completes independently of the parked delivery;
+			// with answerFrameLock held across tryEmitNext it never completed here
+			assertThat(session.closeSignal().block(Duration.ofSeconds(2))).isNull();
+			assertThat(releaseDelivery.getCount())
+				.as("the delivery callback is still parked while the close signal fired")
+				.isEqualTo(1);
+
+			// and after the gate opens, the emission completes normally
+			releaseDelivery.countDown();
+			emitter.join(TimeUnit.SECONDS.toMillis(5));
+			assertThat(emitter.isAlive()).as("the emitting thread finished").isFalse();
+			assertThat(accepted.get()).as("the frame was accepted").isTrue();
+			closer.join(TimeUnit.SECONDS.toMillis(5));
+			assertThat(closer.isAlive()).as("the close call finished").isFalse();
+			assertThat(session.isClosed()).isTrue();
 		}
 
 	}

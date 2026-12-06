@@ -19,6 +19,7 @@ package io.inspector.mcp.core.proxy;
 import java.net.URI;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayDeque;
 import java.util.Collections;
 import java.util.IdentityHashMap;
 import java.util.Map;
@@ -106,10 +107,10 @@ public final class ProxySession {
 
 	/**
 	 * Bound on the {@code FAIL_NON_SERIALIZED} retry spin in
-	 * {@link #emitFromBrowser(JsonNode)}. The contended critical section is a CAS (the
-	 * browserToTarget subscriber off-loads the actual send), so the spin resolves in
-	 * microseconds; the bound only stops a pathological holder from pinning a
-	 * non-blocking thread.
+	 * {@link #emitFromBrowser(JsonNode)} and {@link #tryEmitAnswerFrame(JsonNode)}. The
+	 * contended critical section is a CAS (the browserToTarget subscriber off-loads the
+	 * actual send), so the spin resolves in microseconds; the bound only stops a
+	 * pathological holder from pinning a non-blocking thread.
 	 */
 	private static final Duration EMIT_SPIN_BUDGET = Duration.ofSeconds(1);
 
@@ -263,9 +264,31 @@ public final class ProxySession {
 	 * bookkeeping, so a frame's publication index is assigned in exactly the order the
 	 * replay sink appends frames (the sink itself only serializes via CAS, which does not
 	 * order the bookkeeping). Guards {@link #publishedAnswerFrames},
-	 * {@link #publishedAnswerFrameCount} and {@link #consumedAnswerFrames}.
+	 * {@link #publishedAnswerFrameCount}, {@link #consumedAnswerFrames},
+	 * {@link #pendingAnswerFrameDeliveries} and {@link #answerFrameDeliveryInProgress}.
+	 * No delivery callback ever runs while it is held: the sink's subscribers write to
+	 * the browser synchronously, and that write must not delay this lock's other users
+	 * (the per-request awaiters, {@link #close()}).
 	 */
 	private final Object answerFrameLock = new Object();
+
+	/**
+	 * Frames accepted through {@link #emitFromTarget(JsonNode)} but not yet appended to
+	 * the {@code targetToBrowser} sink, in publication order. Deliveries are handed off
+	 * to this queue under {@link #answerFrameLock} and drained by a single thread, which
+	 * keeps the sink's delivery callbacks (on WebMVC the SSE subscriber's synchronous
+	 * {@code SseEmitter.send}, on WebFlux the stream writer) outside the lock. A backlog
+	 * only forms while a delivery callback is stalled, which already means a dying
+	 * session: the reaper or {@link #close()} ends it and clears the queue, so no
+	 * explicit bound is needed.
+	 */
+	private final ArrayDeque<JsonNode> pendingAnswerFrameDeliveries = new ArrayDeque<>();
+
+	/**
+	 * Whether a thread is currently draining {@link #pendingAnswerFrameDeliveries}.
+	 * Guarded by {@link #answerFrameLock}.
+	 */
+	private boolean answerFrameDeliveryInProgress;
 
 	/**
 	 * Frames routed into the {@code targetToBrowser} replay sink, keyed by frame
@@ -477,39 +500,116 @@ public final class ProxySession {
 	 * <p>
 	 * Symmetric inbound twin of {@link #emitFromBrowser(JsonNode)}: responses to
 	 * concurrent requests arrive from the upstream transport on different threads.
-	 * Emission and the consumed-answer bookkeeping run under {@link #answerFrameLock}: a
-	 * frame's publication index must be assigned in exactly the order the replay sink
-	 * appends frames, so concurrent emitters queue here instead of racing the sink's CAS.
-	 * A raw {@link Sinks.Many#tryEmitNext(Object)} that loses that CAS returns
+	 * Publication and delivery are two serialized stages: the frame is queued under
+	 * {@link #answerFrameLock} in publication order together with its replay-ledger
+	 * entry, and a single drainer thread then appends it to the sink and sweeps the
+	 * ledger without holding the lock. This keeps the sink's delivery callbacks (the
+	 * subscribers write to the browser synchronously inside
+	 * {@link Sinks.Many#tryEmitNext(Object)}) out of {@link #answerFrameLock}, so a slow
+	 * or wedged delivery cannot stall the per-request awaiters, other emitters, or the
+	 * lock-free close signal (see {@link #closeSignal()}). A raw
+	 * {@link Sinks.Many#tryEmitNext(Object)} that loses the sink's CAS returns
 	 * {@code FAIL_NON_SERIALIZED} (which used to DROP the frame, leaving the matched
-	 * per-request awaiter to run into the streamable-request timeout); under the lock
-	 * this cannot arise from this path, so the spin is kept only as a defensive fallback.
-	 * The frame was not emitted on that result, so retrying is safe (no duplication).
+	 * per-request awaiter to run into the streamable-request timeout); with a single
+	 * drainer this cannot arise from this path, so the spin is kept only as a defensive
+	 * fallback. The frame was not emitted on that result, so retrying is safe (no
+	 * duplication).
 	 * @param frame the JSON-RPC frame received from the upstream (never {@code null})
 	 * @return {@code true} when the frame was accepted; {@code false} on a terminal
-	 * (non-concurrency) emit failure such as a cancelled or completed sink
+	 * (non-concurrency) emit failure such as a cancelled or completed sink. When a
+	 * concurrent drainer delivers the frame, the caller reports {@code true} once the
+	 * frame was accepted for delivery in publication order; a later terminal failure is
+	 * rolled back from the ledger and logged by the drainer.
 	 */
 	public boolean emitFromTarget(final JsonNode frame) {
-		Sinks.EmitResult result;
-		final boolean accepted;
 		synchronized (this.answerFrameLock) {
+			// The queue fixes publication order: the drainer appends to the sink strictly
+			// in this order, so sink-append order equals the ledger index order that the
+			// replay-window bookkeeping relies on.
+			this.pendingAnswerFrameDeliveries.addLast(frame);
+			if (this.answerFrameDeliveryInProgress) {
+				// A concurrent drainer delivers this frame right after the one it is
+				// emitting; report acceptance, its own terminal result is logged there.
+				return true;
+			}
+			this.answerFrameDeliveryInProgress = true;
+		}
+		return drainAnswerFrameDeliveries(frame);
+	}
+
+	/**
+	 * Delivers every queued frame in publication order, appends it to the replay sink
+	 * without holding {@link #answerFrameLock}, and keeps the replay ledger consistent
+	 * with what the sink actually contains. Runs on the single drainer thread claimed by
+	 * {@link #emitFromTarget(JsonNode)}.
+	 * @param ownFrame the frame of the calling emitter whose acceptance is reported
+	 * @return whether {@code ownFrame} was accepted; {@code true} when close() dropped it
+	 * from the queue before delivery
+	 */
+	private boolean drainAnswerFrameDeliveries(final JsonNode ownFrame) {
+		boolean ownFrameAccepted = true;
+		try {
+			while (true) {
+				final JsonNode pending;
+				synchronized (this.answerFrameLock) {
+					pending = this.pendingAnswerFrameDeliveries.pollFirst();
+					if (pending == null) {
+						return ownFrameAccepted;
+					}
+					// Publish BEFORE delivering: once appended, the frame is visible to
+					// subscribers, so its replay-ledger entry must already exist for any
+					// consumer racing the delivery (issue #271 bookkeeping).
+					this.publishedAnswerFrameCount++;
+					this.publishedAnswerFrames.put(pending, this.publishedAnswerFrameCount);
+				}
+				// Deliver OUTSIDE the lock: the subscriber's onNext is a synchronous
+				// write to the browser and must never run while the ledger lock is held.
+				final Sinks.EmitResult result = tryEmitAnswerFrame(pending);
+				final boolean accepted = result.isSuccess();
+				synchronized (this.answerFrameLock) {
+					if (accepted) {
+						// The frame is inside the sink's replay buffer now; sweep the
+						// consumed markers whose frames just left the window.
+						evictAnswerFramesOutOfReplayWindow();
+					}
+					else {
+						// Terminal rejection (cancelled or completed sink): undo the
+						// publication so the ledger matches the frames actually inside
+						// the sink, then sweep against the corrected boundary.
+						this.publishedAnswerFrames.remove(pending);
+						this.publishedAnswerFrameCount--;
+						evictAnswerFramesOutOfReplayWindow();
+						LOG.debug("proxy[{}] target frame rejected: {}", this.sessionId, result.name());
+					}
+					if (pending == ownFrame) {
+						ownFrameAccepted = accepted;
+					}
+				}
+			}
+		}
+		finally {
+			// A delivery callback that threw must not wedge future emissions: the flag
+			// is cleared so the next emitFromTarget re-drains whatever stayed queued.
+			synchronized (this.answerFrameLock) {
+				this.answerFrameDeliveryInProgress = false;
+			}
+		}
+	}
+
+	/**
+	 * Appends one frame to the {@code targetToBrowser} sink, retrying the sink's
+	 * concurrency signal exactly like the previous inline emission did.
+	 * @param frame the frame to append
+	 * @return the final emit result after the defensive spin budget
+	 */
+	private Sinks.EmitResult tryEmitAnswerFrame(final JsonNode frame) {
+		Sinks.EmitResult result = this.targetToBrowser.tryEmitNext(frame);
+		final long deadline = System.nanoTime() + EMIT_SPIN_BUDGET.toNanos();
+		while (result == Sinks.EmitResult.FAIL_NON_SERIALIZED && System.nanoTime() < deadline) {
+			Thread.onSpinWait();
 			result = this.targetToBrowser.tryEmitNext(frame);
-			final long deadline = System.nanoTime() + EMIT_SPIN_BUDGET.toNanos();
-			while (result == Sinks.EmitResult.FAIL_NON_SERIALIZED && System.nanoTime() < deadline) {
-				Thread.onSpinWait();
-				result = this.targetToBrowser.tryEmitNext(frame);
-			}
-			accepted = result.isSuccess();
-			if (accepted) {
-				this.publishedAnswerFrameCount++;
-				this.publishedAnswerFrames.put(frame, this.publishedAnswerFrameCount);
-				evictAnswerFramesOutOfReplayWindow();
-			}
 		}
-		if (!accepted) {
-			LOG.debug("proxy[{}] target frame rejected: {}", this.sessionId, result.name());
-		}
-		return accepted;
+		return result;
 	}
 
 	public boolean isClosed() {
@@ -699,11 +799,14 @@ public final class ProxySession {
 		}
 		// Clear any pending probe IDs so they do not leak past this session.
 		this.probeIds.clear();
-		// Same for the consumed answer frames and their publication ledger: the
-		// session object is the only holder, so clearing here is what releases them.
+		// Same for the consumed answer frames, their publication ledger and the frames
+		// still waiting for delivery: the session object is the only holder, so clearing
+		// here is what releases them. The lock is callback-free, so this never waits on
+		// an in-flight delivery: a draining thread parks outside the lock.
 		synchronized (this.answerFrameLock) {
 			this.publishedAnswerFrames.clear();
 			this.consumedAnswerFrames.clear();
+			this.pendingAnswerFrameDeliveries.clear();
 		}
 		// First, and lock-free: this is what actually ends the browser-facing streams.
 		this.closeFuture.complete(null);
