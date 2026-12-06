@@ -1,7 +1,9 @@
 // [spring-ai-mcp-inspector PATCH] Tool Health panel tests (#370): wire
 // contract, sorting anchors, click-through callback, the empty / disabled /
-// error states mirroring the ClientsTab handling, and the out-of-order
-// completion pins for the poll staleness guard.
+// error states mirroring the ClientsTab handling, the out-of-order
+// completion pins for the poll staleness guard, and the slow-response pin
+// (responses consistently slower than the interval still apply in start
+// order).
 import { render, screen, waitFor, fireEvent, cleanup, act } from "@testing-library/react";
 import "@testing-library/jest-dom";
 import { ToolHealthPanel } from "../ToolHealthPanel";
@@ -274,5 +276,58 @@ describe("ToolHealthPanel", () => {
     });
     expect(screen.queryByTestId("tool-health-error")).not.toBeInTheDocument();
     expect(screen.getByTestId("tool-health-row-echo")).toBeInTheDocument();
+  });
+
+  it("applies slow responses that consistently take longer than the poll interval", async () => {
+    // Every response takes longer than POLL_MS, so each one is already
+    // superseded as the latest started poll by the time it lands. The guard
+    // rejects responses older than the last applied result, not the latest
+    // started request: each response must still update the panel in start
+    // order instead of leaving it empty forever.
+    jest.useFakeTimers();
+    let responses = 0;
+    const fetchMock = jest.fn().mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          setTimeout(() => {
+            responses += 1;
+            resolve({
+              ok: true,
+              status: 200,
+              json: async () => [{ ...STAT_ECHO, method: `slowTool${responses}`, calls: responses }],
+            });
+          }, 3500);
+        }),
+    );
+    (global as unknown as { fetch: jest.Mock }).fetch = fetchMock;
+    render(<ToolHealthPanel onFilterTool={jest.fn()} />);
+
+    // Poll 1 starts at t=0, the interval fires poll 2 at t=3, poll 1 lands at
+    // t=3.5 with poll 2 still in flight: its snapshot must render anyway.
+    await act(async () => {
+      jest.advanceTimersByTime(4000);
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    await waitFor(() => expect(screen.getByTestId("tool-health-row-slowTool1")).toBeInTheDocument());
+
+    // Poll 3 fires at t=6 and poll 2 lands at t=6.5; poll 4 at t=9, poll 3 at
+    // t=9.5; poll 5 at t=12, poll 4 at t=12.5. Every response still applies
+    // in start order: the row it carries replaces the previous one.
+    await act(async () => {
+      jest.advanceTimersByTime(3000);
+    });
+    await waitFor(() => expect(screen.getByTestId("tool-health-row-slowTool2")).toBeInTheDocument());
+    expect(screen.queryByTestId("tool-health-row-slowTool1")).not.toBeInTheDocument();
+    await act(async () => {
+      jest.advanceTimersByTime(3000);
+    });
+    await waitFor(() => expect(screen.getByTestId("tool-health-row-slowTool3")).toBeInTheDocument());
+    await act(async () => {
+      jest.advanceTimersByTime(3000);
+    });
+    await waitFor(() => expect(screen.getByTestId("tool-health-row-slowTool4")).toBeInTheDocument());
+    expect(screen.queryByTestId("tool-health-empty")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("tool-health-error")).not.toBeInTheDocument();
+    expect(fetchMock).toHaveBeenCalledTimes(5);
   });
 });

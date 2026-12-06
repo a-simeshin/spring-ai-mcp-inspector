@@ -22,8 +22,13 @@ tool-health-empty, tool-health-disabled, tool-health-error,
 timeline-tool-filter-clear. Polls are staleness-guarded: the 3s interval can
 start a new request while an earlier one is still in flight, so each poll
 carries a monotonic sequence token checked when the response arrives and
-again after its body parses; a superseded response (data, error or 404, with
-delayed headers or a delayed body) is dropped instead of overwriting the
-newer snapshot; out-of-order completion and the delayed-body case are pinned
-in ToolHealthPanel.test.tsx. No upstream equivalent
+again after its body parses; a response is validated against the last
+applied token, not the latest started one (responses consistently slower
+than the interval are always superseded as the latest started poll yet still
+carry fresher data than anything applied before), so a response older than
+the last applied result (data, error or 404, with delayed headers or a
+delayed body) is dropped instead of overwriting the newer snapshot while
+slow-but-valid responses still apply in start order; out-of-order
+completion, the delayed-body case and the slow-response case are pinned in
+ToolHealthPanel.test.tsx. No upstream equivalent
 exists; this is a Spring AI MCP Inspector extension.

@@ -42,13 +42,19 @@ export const ToolHealthPanel = ({
     dir: "desc",
   });
   const pollingRef = useRef<ReturnType<typeof setInterval> | null>(null);
-  // Monotonic token of the latest poll: the interval fires every POLL_MS even
-  // while an earlier request is still in flight, so responses can complete out
-  // of order, and a slow body can resolve even later than its headers. The
-  // token is checked when a response arrives and again after its body parses;
-  // only the most recent request may write panel state (stats, errors and the
-  // 404 stop included), a superseded response is dropped.
+  // Monotonic token per poll, allocated when the poll starts. The interval
+  // fires every POLL_MS even while an earlier request is still in flight, so
+  // responses can complete out of order, a slow body can resolve even later
+  // than its headers, and responses can consistently take longer than the
+  // whole interval: every response is then already superseded as the latest
+  // started poll by the time it lands, yet still carries fresher data than
+  // anything applied before it. Responses are therefore validated against the
+  // last applied token instead of the latest started one: a response may
+  // write panel state (stats, errors and the 404 stop included) only if no
+  // newer response has been applied yet. The token is checked when a response
+  // arrives and again after its body parses; an older response is dropped.
   const fetchSeqRef = useRef(0);
+  const lastAppliedSeqRef = useRef(0);
 
   const fetchToolHealth = async () => {
     const seq = ++fetchSeqRef.current;
@@ -68,23 +74,25 @@ export const ToolHealthPanel = ({
     const apiBase = (bootstrap?.inspectorPath || "/mcp-inspector").replace(/\/$/, "");
     try {
       const res = await fetch(`${apiBase}/api/timeline/tool-health`, { headers });
-      if (seq !== fetchSeqRef.current) {
-        // A newer poll superseded this one: the stale response must not
-        // replace the already-rendered newer snapshot.
+      if (seq <= lastAppliedSeqRef.current) {
+        // A newer response has already been applied: this stale response must
+        // not replace the already-rendered newer snapshot.
         return;
       }
       if (res.ok) {
         const data = (await res.json()) as ToolHealthStat[];
-        if (seq !== fetchSeqRef.current) {
+        if (seq <= lastAppliedSeqRef.current) {
           // Re-check after the body parsed: a slow body can complete after a
-          // newer poll already rendered, and the stale snapshot must not
-          // overwrite it any more than a stale response could.
+          // newer response has already been applied, and the stale snapshot
+          // must not overwrite it any more than a stale response could.
           return;
         }
+        lastAppliedSeqRef.current = seq;
         setStats(data);
         setFetchError(null);
       } else if (res.status === 404) {
         // No timeline bean: the tool health endpoint will not appear later.
+        lastAppliedSeqRef.current = seq;
         if (pollingRef.current) {
           clearInterval(pollingRef.current);
           pollingRef.current = null;
@@ -93,12 +101,14 @@ export const ToolHealthPanel = ({
         setDisabled(true);
         setFetchError(null);
       } else {
+        lastAppliedSeqRef.current = seq;
         setFetchError(`Tool health request failed: HTTP ${res.status}`);
       }
     } catch {
-      if (seq !== fetchSeqRef.current) {
+      if (seq <= lastAppliedSeqRef.current) {
         return;
       }
+      lastAppliedSeqRef.current = seq;
       setFetchError("Tool health request failed: network error");
     }
   };
