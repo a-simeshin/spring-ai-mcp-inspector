@@ -12,6 +12,7 @@
 // compared as an opaque string only (never parsed, mutated, or re-encoded).
 // A round that carries no requestState simply does not join: graceful
 // degradation, those pairs render exactly as before this patch.
+import type { InputRequests, InputRequiredResult } from "./inputRequired";
 import { isInputRequiredResult } from "./inputRequired";
 
 /** Minimal timeline event shape this threading needs (REST /api/timeline). */
@@ -82,7 +83,21 @@ const asRecord = (
 // null sentinel HERE ONLY: the live SEP-2322 validator (isInputRequiredResult,
 // run by App.tsx and the retry controller on raw replies) keeps rejecting a
 // non-string requestState.
-export const isInputRequiredStoredResult = (result: unknown): boolean => {
+/**
+ * Stored tools/call result accepted at the stored-frame boundary: either a
+ * live-shape InputRequiredResult, or the null-requestState sentinel a stored
+ * frame carries when the cap lost the opaque state (inputRequests survive).
+ */
+export interface InputRequiredStoredResult {
+  resultType: "input_required";
+  inputRequests: InputRequests;
+  requestState: string | null;
+  [key: string]: unknown;
+}
+
+export const isInputRequiredStoredResult = (
+  result: unknown,
+): result is InputRequiredResult | InputRequiredStoredResult => {
   if (isInputRequiredResult(result)) {
     return true;
   }
