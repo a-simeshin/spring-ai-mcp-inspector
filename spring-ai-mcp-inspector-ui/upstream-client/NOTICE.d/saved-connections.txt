@@ -103,3 +103,22 @@ ADDENDUM (t_de006530): persist per-server connection timeout.
   field before connect uses proxy default, but the saved entry keeps
   its value until the user explicitly re-saves.
 - Tests: round-trip serialization, legacy-entry compat, UI restore.
+
+ISSUE #306 ADDENDUM (overwrite confirmation for the active entry +
+replacement notice):
+- Saving under the name of the ACTIVE saved entry (the
+  `name === activeConnection.name` branch in `handleSaveConnection`,
+  src/App.tsx) used to replace the entry silently. It now asks the same
+  `window.confirm` overwrite question as the non-active collision path;
+  declining returns before any localStorage write, so the stored entry
+  stays untouched.
+- Every confirmed overwrite (active-entry or non-active collision) now
+  raises a toast ("Saved Connection" / `Connection "<name>" replaced the
+  previous entry.`) stating that the previous entry was replaced.
+- Schema v1 unchanged: no migration needed.
+- Coverage: jest src/__tests__/App.savedConnections.test.tsx (decline
+  keeps the stored entry, accept replaces it and shows the toast,
+  confirmed non-active overwrite shows the toast) and demo-webmvc
+  InspectorUiIT$SavedConnections
+  save_duplicateNameAsActive_overwriteOnlyAfterConfirm (decline keeps
+  the stored URL, accept replaces it and shows the toast).

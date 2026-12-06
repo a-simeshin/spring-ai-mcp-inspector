@@ -20,6 +20,9 @@ import {
 } from "../lib/savedConnections";
 import type { SavedConnection } from "../lib/types/savedConnection";
 import { TooltipProvider } from "@/components/ui/tooltip";
+// [spring-ai-mcp-inspector PATCH] Rendered next to App so the
+// replacement-toast assertions (issue #306) can see the toast DOM.
+import { Toaster } from "@/components/ui/toaster";
 
 // jsdom does not implement scrollIntoView; Radix UI Select's auto-scroll
 // in the opened content popover crashes without it.
@@ -363,6 +366,157 @@ describe("App saved connections integration", () => {
         expect(h.value).toBe("");
       },
     );
+
+    mockConfirm.mockRestore();
+  });
+
+  // [spring-ai-mcp-inspector PATCH] Issue #306: saving under the name of the
+  // ACTIVE saved entry used to overwrite it silently (update-in-place
+  // branch). It must ask the same overwrite question as the non-active
+  // collision path, and declining must leave the stored entry untouched.
+  it("asks for confirmation when saving under the active entry's name and cancel keeps the stored entry", async () => {
+    const first = seedConnection();
+
+    render(
+      <TooltipProvider>
+        <App />
+      </TooltipProvider>,
+    );
+
+    await waitFor(() => {
+      expect(global.fetch).toHaveBeenCalled();
+    });
+
+    // Select the entry: it becomes the active connection.
+    fireEvent.click(screen.getByTestId(`saved-connection-${first.id}`));
+    await waitFor(() => {
+      const urlInput = screen.getByLabelText("URL") as HTMLInputElement;
+      expect(urlInput.value).toBe("http://localhost:3001/sse");
+    });
+
+    // Repro of issue #306: change the URL, then save under the same name.
+    fireEvent.change(screen.getByLabelText("URL"), {
+      target: { value: "http://elsewhere:7000/other" },
+    });
+
+    const mockConfirm = jest.spyOn(window, "confirm");
+    mockConfirm.mockReturnValue(false);
+
+    fireEvent.click(screen.getByTestId("save-current-connection"));
+    fireEvent.change(screen.getByTestId("save-connection-name-input"), {
+      target: { value: "first" },
+    });
+    fireEvent.click(screen.getByTestId("confirm-save-connection"));
+
+    expect(mockConfirm).toHaveBeenCalledWith(
+      'Connection "first" already exists. Overwrite?',
+    );
+
+    // Declining keeps the save dialog open (same as the non-active path).
+    expect(
+      screen.getByTestId("save-connection-name-input"),
+    ).toBeInTheDocument();
+
+    // Nothing was written: the entry keeps its id and original URL.
+    const stored = JSON.parse(localStorage.getItem(SAVED_CONNECTIONS_KEY)!);
+    expect(stored.connections).toHaveLength(1);
+    expect(stored.connections[0].id).toBe(first.id);
+    expect(stored.connections[0].url).toBe("http://localhost:3001/sse");
+
+    mockConfirm.mockRestore();
+  });
+
+  it("replaces the active entry after accepted confirmation and shows a replacement toast", async () => {
+    const first = seedConnection();
+
+    render(
+      <>
+        <TooltipProvider>
+          <App />
+        </TooltipProvider>
+        <Toaster />
+      </>,
+    );
+
+    await waitFor(() => {
+      expect(global.fetch).toHaveBeenCalled();
+    });
+
+    fireEvent.click(screen.getByTestId(`saved-connection-${first.id}`));
+    await waitFor(() => {
+      const urlInput = screen.getByLabelText("URL") as HTMLInputElement;
+      expect(urlInput.value).toBe("http://localhost:3001/sse");
+    });
+    fireEvent.change(screen.getByLabelText("URL"), {
+      target: { value: "http://elsewhere:7000/other" },
+    });
+
+    const mockConfirm = jest.spyOn(window, "confirm");
+    mockConfirm.mockReturnValue(true);
+
+    fireEvent.click(screen.getByTestId("save-current-connection"));
+    fireEvent.change(screen.getByTestId("save-connection-name-input"), {
+      target: { value: "first" },
+    });
+    fireEvent.click(screen.getByTestId("confirm-save-connection"));
+
+    expect(mockConfirm).toHaveBeenCalledWith(
+      'Connection "first" already exists. Overwrite?',
+    );
+
+    // The dialog closes on a confirmed save.
+    await waitFor(() => {
+      expect(
+        screen.queryByTestId("save-connection-name-input"),
+      ).not.toBeInTheDocument();
+    });
+
+    // The stored entry is updated in place (same id, new URL).
+    const stored = JSON.parse(localStorage.getItem(SAVED_CONNECTIONS_KEY)!);
+    expect(stored.connections).toHaveLength(1);
+    expect(stored.connections[0].id).toBe(first.id);
+    expect(stored.connections[0].url).toBe("http://elsewhere:7000/other");
+
+    // The replacement notice is shown.
+    await waitFor(() => {
+      expect(
+        screen.getByText('Connection "first" replaced the previous entry.'),
+      ).toBeInTheDocument();
+    });
+
+    mockConfirm.mockRestore();
+  });
+
+  it("shows the replacement toast after a confirmed overwrite of a non-active entry", async () => {
+    seedTwoConnections();
+
+    render(
+      <>
+        <TooltipProvider>
+          <App />
+        </TooltipProvider>
+        <Toaster />
+      </>,
+    );
+
+    await waitFor(() => {
+      expect(global.fetch).toHaveBeenCalled();
+    });
+
+    fireEvent.click(screen.getByTestId("save-current-connection"));
+    fireEvent.change(screen.getByTestId("save-connection-name-input"), {
+      target: { value: "second" },
+    });
+
+    const mockConfirm = jest.spyOn(window, "confirm");
+    mockConfirm.mockReturnValue(true);
+    fireEvent.click(screen.getByTestId("confirm-save-connection"));
+
+    await waitFor(() => {
+      expect(
+        screen.getByText('Connection "second" replaced the previous entry.'),
+      ).toBeInTheDocument();
+    });
 
     mockConfirm.mockRestore();
   });

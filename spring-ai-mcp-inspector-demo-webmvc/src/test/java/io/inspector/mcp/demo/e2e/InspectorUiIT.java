@@ -2726,6 +2726,65 @@ class InspectorUiIT {
 			activePanel().$(byText("sum")).shouldBe(visible, Duration.ofSeconds(15));
 		}
 
+		@Test
+		@Story("Saved connections")
+		@Severity(SeverityLevel.CRITICAL)
+		@Description("Saving under the active entry's own name asks for confirmation: declining keeps the stored entry untouched, accepting replaces it and raises a replacement toast (issue #306).")
+		@DisplayName("saveDuplicateNameAsActive — overwrite only after confirm, with replacement notice")
+		void save_duplicateNameAsActive_overwriteOnlyAfterConfirm() {
+			// given: connect and save the current connection as "dup-check".
+			startApp(new Combo("sse"));
+			openAndConnect();
+
+			sidebar().$(byText("Save Current")).shouldBe(visible, Duration.ofSeconds(10)).click();
+			$("[data-testid=save-connection-name-input]").shouldBe(visible, Duration.ofSeconds(5));
+			$("[data-testid=save-connection-name-input]").setValue("dup-check");
+			$("[data-testid=confirm-save-connection]").shouldBe(visible).click();
+			sidebar().$(byText("dup-check")).shouldBe(visible, Duration.ofSeconds(5));
+
+			// The URL the entry now stores (post-connect resolved value).
+			String savedUrl = $("#sse-url-input").getValue();
+			Assertions.assertTrue(savedUrl != null && !savedUrl.isEmpty(),
+					"Expected non-empty URL in #sse-url-input after connect");
+
+			// Repro of issue #306: change the URL, save again under the same
+			// name (the entry is the active connection after the first save).
+			String otherUrl = "http://localhost:1/other-endpoint";
+			setReactInputValue("#sse-url-input", otherUrl);
+			$("#sse-url-input").shouldHave(Condition.value(otherUrl));
+
+			sidebar().$(byText("Save Current")).shouldBe(visible, Duration.ofSeconds(10)).click();
+			$("[data-testid=save-connection-name-input]").shouldBe(visible, Duration.ofSeconds(5));
+			$("[data-testid=save-connection-name-input]").setValue("dup-check");
+			$("[data-testid=confirm-save-connection]").shouldBe(visible).click();
+
+			// when: the overwrite confirm opens; decline it.
+			Selenide.switchTo().alert().dismiss();
+
+			// then: the save dialog stays open with the typed name, and the
+			// stored entry is untouched: re-selecting it restores the original
+			// URL, not the edited one.
+			$("[data-testid=save-connection-name-input]").shouldBe(visible, Duration.ofSeconds(5));
+			$("[data-testid=save-connection-name-input]").shouldHave(Condition.value("dup-check"));
+			sidebar().$(byText("dup-check")).shouldBe(visible, Duration.ofSeconds(5)).click();
+			$("#sse-url-input").shouldHave(Condition.value(savedUrl));
+
+			// Re-apply the edited URL: the re-select above restored the
+			// stored value into the form, and the overwrite below must
+			// store the edited one.
+			setReactInputValue("#sse-url-input", otherUrl);
+			$("#sse-url-input").shouldHave(Condition.value(otherUrl));
+
+			// when: confirm the same overwrite (the dialog is still open).
+			$("[data-testid=confirm-save-connection]").shouldBe(visible).click();
+			Selenide.switchTo().alert().accept();
+
+			// then: the entry is replaced and the replacement toast is shown.
+			$(byText("Connection \"dup-check\" replaced the previous entry.")).shouldBe(visible, Duration.ofSeconds(5));
+			sidebar().$(byText("dup-check")).shouldBe(visible, Duration.ofSeconds(5)).click();
+			$("#sse-url-input").shouldHave(Condition.value(otherUrl));
+		}
+
 	}
 
 	// =====================================================================
