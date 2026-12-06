@@ -55,6 +55,13 @@ public enum TimelineEventType {
 	MCP_CONNECT_FAILED("mcp.connect.failed"),
 
 	/**
+	 * A terminal upstream transport error observed on a live proxy session, recorded by
+	 * the proxy so the timeline shows the typed failure on the affected session instead
+	 * of a silent break (issue #426: the SDK SSE size-cap {@code McpTransportException}).
+	 */
+	MCP_SESSION_ERROR("mcp.session.error"),
+
+	/**
 	 * An application log entry captured by the {@link TimelineAppender} or
 	 * {@link SystemErrOutSink}.
 	 */

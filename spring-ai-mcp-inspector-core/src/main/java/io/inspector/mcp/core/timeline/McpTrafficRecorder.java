@@ -247,6 +247,28 @@ public final class McpTrafficRecorder {
 	}
 
 	/**
+	 * Records a terminal upstream transport error on a live proxy session (issue #426):
+	 * appended by the proxy when the session transport surfaces a typed error that does
+	 * not tear the session down (the SDK SSE size-cap {@code McpTransportException}), so
+	 * the timeline shows the failure on the affected session instead of a silent break.
+	 * Recorder-absent configurations simply never call this.
+	 * @param sessionId the proxy session identifier the error belongs to (may be
+	 * {@code null})
+	 * @param errorClass the stable machine-readable discriminator of the error class
+	 * (e.g. {@code sse_size_cap})
+	 * @param message the verbatim typed error message
+	 */
+	public void recordSessionError(final String sessionId, final String errorClass, final String message) {
+		final String correlationId = UUID.randomUUID().toString();
+		final ObjectNode payload = JsonNodeFactory.instance.objectNode();
+		payload.put("errorClass", errorClass);
+		payload.put("message", message);
+		final TimelineEvent event = new TimelineEvent(UUID.randomUUID().toString(), correlationId, sessionId,
+				TimelineEventType.MCP_SESSION_ERROR, Instant.now(), payload);
+		appendWithMdc(correlationId, event);
+	}
+
+	/**
 	 * Appends {@code event} to the timeline with {@code correlationId} in the MDC, then
 	 * restores the prior MDC value. Restoration happens in a {@code finally} block: a
 	 * throwing {@link TimelineService} must never leak the recorder's correlation into

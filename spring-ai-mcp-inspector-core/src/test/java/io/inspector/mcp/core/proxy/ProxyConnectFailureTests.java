@@ -382,4 +382,71 @@ class ProxyConnectFailureTests {
 
 	}
 
+	@Nested
+	@DisplayName("upstreamSseSizeCapMessage()")
+	class UpstreamSseSizeCapMessage {
+
+		// Verbatim live fixtures from the SDK (mcp-core 2.0.1, pinned by
+		// UpstreamSseSizeCapTests): safe strings, no oversized payload anywhere.
+		private static final String LINE_BOUND_MESSAGE = "Inbound line exceeds the maximum allowed size of 16777223 bytes";
+
+		private static final String EVENT_BOUND_MESSAGE = "Inbound SSE event exceeds the maximum allowed size of 16777216 bytes";
+
+		@Test
+		@Story("Typed SSE size-cap detection")
+		@Severity(SeverityLevel.CRITICAL)
+		@Description("The per-line cap message is recognized verbatim")
+		void lineCapMessage_isRecognized() {
+			assertThat(ProxyConnectFailure.upstreamSseSizeCapMessage(new McpTransportException(LINE_BOUND_MESSAGE)))
+				.isEqualTo(LINE_BOUND_MESSAGE);
+		}
+
+		@Test
+		@Story("Typed SSE size-cap detection")
+		@Severity(SeverityLevel.CRITICAL)
+		@Description("The accumulated-event cap message is recognized verbatim")
+		void eventCapMessage_isRecognized() {
+			assertThat(ProxyConnectFailure.upstreamSseSizeCapMessage(new McpTransportException(EVENT_BOUND_MESSAGE)))
+				.isEqualTo(EVENT_BOUND_MESSAGE);
+		}
+
+		@Test
+		@Story("Typed SSE size-cap detection")
+		@Severity(SeverityLevel.NORMAL)
+		@Description("A cap error wrapped as a cause is recognized through the cause chain")
+		void wrappedCapError_isRecognizedThroughCauseChain() {
+			assertThat(ProxyConnectFailure.upstreamSseSizeCapMessage(
+					new RuntimeException("stream failed", new McpTransportException(EVENT_BOUND_MESSAGE))))
+				.isEqualTo(EVENT_BOUND_MESSAGE);
+		}
+
+		@Test
+		@Story("Typed SSE size-cap detection")
+		@Severity(SeverityLevel.NORMAL)
+		@Description("A Server Not Found McpTransportException is not the cap error")
+		void notFoundTransportException_isNotCapError() {
+			assertThat(ProxyConnectFailure
+				.upstreamSseSizeCapMessage(new McpTransportException("Server Not Found. Status code: 404"))).isNull();
+		}
+
+		@Test
+		@Story("Typed SSE size-cap detection")
+		@Severity(SeverityLevel.MINOR)
+		@Description("A foreign exception is not the cap error")
+		void foreignException_isNotCapError() {
+			assertThat(ProxyConnectFailure.upstreamSseSizeCapMessage(new RuntimeException("boom"))).isNull();
+			assertThat(ProxyConnectFailure.upstreamSseSizeCapMessage(null)).isNull();
+		}
+
+		@Test
+		@Story("Typed SSE size-cap detection")
+		@Severity(SeverityLevel.CRITICAL)
+		@Description("The cap error classifies as UNKNOWN so the live session is not torn down")
+		void capError_classifiesAsUnknown() {
+			assertThat(ProxyConnectFailure.classify(new McpTransportException(EVENT_BOUND_MESSAGE)).reason())
+				.isEqualTo(ProxyConnectFailure.Reason.UNKNOWN);
+		}
+
+	}
+
 }
