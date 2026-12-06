@@ -20,7 +20,8 @@ import java.net.URI;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Collections;
-import java.util.LinkedHashMap;
+import java.util.IdentityHashMap;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
@@ -115,12 +116,14 @@ public final class ProxySession {
 	/**
 	 * Replay limit both stacks build the {@code targetToBrowser} sink with
 	 * ({@code Sinks.many().replay().limit(...)}): the WebMVC and WebFlux controllers
-	 * derive the sink's replay buffer from it, and the per-session consumed-answer set is
-	 * bounded by the same value. A consumed-answer entry only has to outlive its frame's
-	 * stay in the replay buffer, because only buffered frames can be offered to a later
-	 * awaiter a second time, so bounding the set by the same limit guarantees an evicted
-	 * entry's frame is out of every replay window already and can never be stale-matched
-	 * again.
+	 * derive the sink's replay buffer from it, and the per-session consumed-answer
+	 * bookkeeping is bounded by the same value. A consumed-answer marker only has to
+	 * outlive its frame's stay in the replay buffer, because only buffered frames can be
+	 * offered to a later awaiter a second time. Equal capacities alone do not prove that,
+	 * so the marker is tied to the frame's replay entry: it is removed when the frame's
+	 * publication index leaves the window (see
+	 * {@link #evictAnswerFramesOutOfReplayWindow()}), which follows the sink's own
+	 * eviction order exactly.
 	 */
 	public static final int REPLAY_BUFFER_LIMIT = 256;
 
@@ -256,19 +259,38 @@ public final class ProxySession {
 	private static final AtomicLong PROBE_ID_SEQ = new AtomicLong(0);
 
 	/**
+	 * Serializes emissions into {@code targetToBrowser} with the consumed-answer
+	 * bookkeeping, so a frame's publication index is assigned in exactly the order the
+	 * replay sink appends frames (the sink itself only serializes via CAS, which does not
+	 * order the bookkeeping). Guards {@link #publishedAnswerFrames},
+	 * {@link #publishedAnswerFrameCount} and {@link #consumedAnswerFrames}.
+	 */
+	private final Object answerFrameLock = new Object();
+
+	/**
+	 * Frames routed into the {@code targetToBrowser} replay sink, keyed by frame
+	 * identity, mapped to the frame's index in the total order of successful
+	 * publications. Swept on every publication and consumption so it never holds more
+	 * than {@link #REPLAY_BUFFER_LIMIT} entries: only frames whose index is still inside
+	 * the replay window remain, mirroring exactly what the sink can replay.
+	 */
+	private final Map<Object, Long> publishedAnswerFrames = new IdentityHashMap<>();
+
+	/**
+	 * Number of frames successfully published into the sink; drives the window boundary.
+	 */
+	private long publishedAnswerFrameCount;
+
+	/**
 	 * Upstream answer frames already handed to a per-request POST awaiter, keyed by
 	 * identity (two structurally identical upstream answers must stay independently
-	 * consumable). FIFO-bounded by {@link #REPLAY_BUFFER_LIMIT}: an entry never outlives
-	 * its frame's stay in the replay buffer.
+	 * consumable). A marker's lifetime is tied to its frame's replay entry: the marker is
+	 * removed by {@link #evictAnswerFramesOutOfReplayWindow()} exactly when the frame's
+	 * publication index leaves the replay window, so a frame that is still available for
+	 * replay cannot be delivered twice regardless of the order in which awaiters consume
+	 * frames (issue #271).
 	 */
-	private final Set<Object> consumedAnswerFrames = Collections
-		.newSetFromMap(Collections.synchronizedMap(new LinkedHashMap<>() {
-
-			@Override
-			protected boolean removeEldestEntry(final java.util.Map.Entry<Object, Boolean> eldest) {
-				return size() > REPLAY_BUFFER_LIMIT;
-			}
-		}));
+	private final Set<Object> consumedAnswerFrames = Collections.newSetFromMap(new IdentityHashMap<>());
 
 	private final io.inspector.mcp.core.keepalive.KeepAliveTracker keepAliveTracker;
 
@@ -454,26 +476,40 @@ public final class ProxySession {
 	 *
 	 * <p>
 	 * Symmetric inbound twin of {@link #emitFromBrowser(JsonNode)}: responses to
-	 * concurrent requests arrive from the upstream transport on different threads, and a
-	 * raw {@link Sinks.Many#tryEmitNext(Object)} that loses the sink's CAS returns
+	 * concurrent requests arrive from the upstream transport on different threads.
+	 * Emission and the consumed-answer bookkeeping run under {@link #answerFrameLock}: a
+	 * frame's publication index must be assigned in exactly the order the replay sink
+	 * appends frames, so concurrent emitters queue here instead of racing the sink's CAS.
+	 * A raw {@link Sinks.Many#tryEmitNext(Object)} that loses that CAS returns
 	 * {@code FAIL_NON_SERIALIZED} (which used to DROP the frame, leaving the matched
-	 * per-request awaiter to run into the streamable-request timeout. The frame was not
-	 * emitted on that result, so retrying is safe (no duplication).
+	 * per-request awaiter to run into the streamable-request timeout); under the lock
+	 * this cannot arise from this path, so the spin is kept only as a defensive fallback.
+	 * The frame was not emitted on that result, so retrying is safe (no duplication).
 	 * @param frame the JSON-RPC frame received from the upstream (never {@code null})
 	 * @return {@code true} when the frame was accepted; {@code false} on a terminal
 	 * (non-concurrency) emit failure such as a cancelled or completed sink
 	 */
 	public boolean emitFromTarget(final JsonNode frame) {
-		Sinks.EmitResult result = this.targetToBrowser.tryEmitNext(frame);
-		final long deadline = System.nanoTime() + EMIT_SPIN_BUDGET.toNanos();
-		while (result == Sinks.EmitResult.FAIL_NON_SERIALIZED && System.nanoTime() < deadline) {
-			Thread.onSpinWait();
+		Sinks.EmitResult result;
+		final boolean accepted;
+		synchronized (this.answerFrameLock) {
 			result = this.targetToBrowser.tryEmitNext(frame);
+			final long deadline = System.nanoTime() + EMIT_SPIN_BUDGET.toNanos();
+			while (result == Sinks.EmitResult.FAIL_NON_SERIALIZED && System.nanoTime() < deadline) {
+				Thread.onSpinWait();
+				result = this.targetToBrowser.tryEmitNext(frame);
+			}
+			accepted = result.isSuccess();
+			if (accepted) {
+				this.publishedAnswerFrameCount++;
+				this.publishedAnswerFrames.put(frame, this.publishedAnswerFrameCount);
+				evictAnswerFramesOutOfReplayWindow();
+			}
 		}
-		if (!result.isSuccess()) {
+		if (!accepted) {
 			LOG.debug("proxy[{}] target frame rejected: {}", this.sessionId, result.name());
 		}
-		return result.isSuccess();
+		return accepted;
 	}
 
 	public boolean isClosed() {
@@ -588,16 +624,52 @@ public final class ProxySession {
 	/**
 	 * Marks an upstream answer frame as consumed by a per-request POST awaiter and
 	 * reports whether this caller may use it. Only the first consumer of a frame is
-	 * admitted, so a late awaiter skips buffered frames an earlier awaiter already
-	 * delivered (issue #271: a client reusing a JSON-RPC id within one session would
-	 * otherwise instantly receive the earlier request's answer from the replay buffer
-	 * instead of waiting for its own fresh one).
+	 * admitted, and the marker lives exactly as long as the frame can still be replayed
+	 * from the {@code targetToBrowser} buffer, so a late awaiter skips buffered frames an
+	 * earlier awaiter already delivered no matter in which order the awaiters ran (issue
+	 * #271: a client reusing a JSON-RPC id within one session would otherwise instantly
+	 * receive the earlier request's answer from the replay buffer instead of waiting for
+	 * its own fresh one).
 	 * @param frame the inbound frame an awaiter is about to hand to its caller
 	 * @return {@code true} if this caller may use the frame; {@code false} when the frame
 	 * was already consumed
 	 */
 	public boolean tryConsumeAnswerFrame(final JsonNode frame) {
-		return this.consumedAnswerFrames.add(new ConsumedAnswerFrame(frame));
+		synchronized (this.answerFrameLock) {
+			if (!this.publishedAnswerFrames.containsKey(frame)) {
+				// Not routed through the sink (possible only off the proxy paths, e.g.
+				// direct unit tests): such a frame can never be replayed, so register it
+				// at the newest index and let the regular window sweep age it out.
+				this.publishedAnswerFrames.put(frame, this.publishedAnswerFrameCount);
+			}
+			final boolean firstConsumer = this.consumedAnswerFrames.add(frame);
+			evictAnswerFramesOutOfReplayWindow();
+			return firstConsumer;
+		}
+	}
+
+	/**
+	 * Drops every answer frame whose publication index has left the replay window,
+	 * together with its consumed marker. A frame is replayable exactly while its index is
+	 * greater than the boundary (the sink keeps the most recent
+	 * {@link #REPLAY_BUFFER_LIMIT} publications, and indexes are assigned in sink append
+	 * order under {@link #answerFrameLock}), so this is what ties a consumed marker's
+	 * lifetime to the frame's replay entry: a marker survives every publication and
+	 * consumption while its frame may still be offered to another awaiter, and is removed
+	 * the moment the sink can no longer replay it. Both structures stay bounded by the
+	 * replay limit.
+	 */
+	private void evictAnswerFramesOutOfReplayWindow() {
+		final long boundary = this.publishedAnswerFrameCount - REPLAY_BUFFER_LIMIT;
+		if (boundary > 0) {
+			this.publishedAnswerFrames.entrySet().removeIf((entry) -> {
+				if (entry.getValue() <= boundary) {
+					this.consumedAnswerFrames.remove(entry.getKey());
+					return true;
+				}
+				return false;
+			});
+		}
 	}
 
 	public void failUpstream(final Throwable error) {
@@ -627,9 +699,12 @@ public final class ProxySession {
 		}
 		// Clear any pending probe IDs so they do not leak past this session.
 		this.probeIds.clear();
-		// Same for the consumed answer frames: the session object is the only
-		// holder, so clearing here is what releases them.
-		this.consumedAnswerFrames.clear();
+		// Same for the consumed answer frames and their publication ledger: the
+		// session object is the only holder, so clearing here is what releases them.
+		synchronized (this.answerFrameLock) {
+			this.publishedAnswerFrames.clear();
+			this.consumedAnswerFrames.clear();
+		}
 		// First, and lock-free: this is what actually ends the browser-facing streams.
 		this.closeFuture.complete(null);
 		try {
@@ -670,31 +745,6 @@ public final class ProxySession {
 			// exactly what hid the event-loop bug above for as long as it lasted.
 			LOG.debug("proxy[{}] upstream close failed: {}", this.sessionId, ex.toString());
 		}
-	}
-
-	/**
-	 * Identity key for a consumed answer frame: structural {@code equals} on
-	 * {@link JsonNode} would wrongly refuse a distinct upstream answer that happens to
-	 * carry an identical payload.
-	 */
-	private static final class ConsumedAnswerFrame {
-
-		private final JsonNode frame;
-
-		ConsumedAnswerFrame(final JsonNode frame) {
-			this.frame = frame;
-		}
-
-		@Override
-		public boolean equals(final Object other) {
-			return (other instanceof ConsumedAnswerFrame that) && (this.frame == that.frame);
-		}
-
-		@Override
-		public int hashCode() {
-			return System.identityHashCode(this.frame);
-		}
-
 	}
 
 }
