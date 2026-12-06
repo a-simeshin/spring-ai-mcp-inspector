@@ -4,10 +4,12 @@
 // share one chain id anchored at the ORIGINAL call's pair correlation id,
 // while unrelated traffic stays untouched.
 import {
+  isInputRequiredStoredResult,
   threadInputRequiredChains,
   summarizeChain,
   ChainSourceEvent,
 } from "../timelineChains";
+import { isInputRequiredResult } from "../inputRequired";
 
 let nextEventId = 0;
 
@@ -496,5 +498,44 @@ describe("summarizeChain (chain rendering facts)", () => {
       toolName: "book_seat",
       state: "error",
     });
+  });
+});
+
+describe("isInputRequiredStoredResult (stored-frame sentinel)", () => {
+  const nullStateSentinel = {
+    resultType: "input_required",
+    inputRequests: { "req-1": { method: "elicitation/create" } },
+    requestState: null,
+  };
+
+  it("accepts a stored frame whose requestState was lost to the cap", () => {
+    expect(isInputRequiredStoredResult(nullStateSentinel)).toBe(true);
+  });
+
+  it("accepts an ordinary stored frame with exact identity members", () => {
+    expect(
+      isInputRequiredStoredResult({
+        resultType: "input_required",
+        inputRequests: { "req-1": { method: "elicitation/create" } },
+        requestState: "S1",
+      }),
+    ).toBe(true);
+  });
+
+  it("rejects shapes that are not actionable input_required frames", () => {
+    expect(
+      isInputRequiredStoredResult({
+        resultType: "input_required",
+        requestState: null,
+      }),
+    ).toBe(false);
+    expect(isInputRequiredStoredResult(finalResult())).toBe(false);
+    expect(isInputRequiredStoredResult(null)).toBe(false);
+  });
+
+  it("keeps the live guard strict on the sentinel shape", () => {
+    // The same shape is a stored-only sentinel: the live SEP-2322 validator
+    // that App.tsx and the retry controller run on raw replies rejects it.
+    expect(isInputRequiredResult(nullStateSentinel)).toBe(false);
   });
 });

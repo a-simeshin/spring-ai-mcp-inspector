@@ -75,6 +75,26 @@ const asRecord = (
     ? (value as Record<string, unknown>)
     : null;
 
+// [spring-ai-mcp-inspector PATCH] The stored-body cap (#326) stores an
+// over-bound identity member as an explicit JSON null, so a stored
+// input_required frame whose requestState was lost to the cap stays
+// actionable through its inputRequests. Stored Timeline frames accept the
+// null sentinel HERE ONLY: the live SEP-2322 validator (isInputRequiredResult,
+// run by App.tsx and the retry controller on raw replies) keeps rejecting a
+// non-string requestState.
+export const isInputRequiredStoredResult = (result: unknown): boolean => {
+  if (isInputRequiredResult(result)) {
+    return true;
+  }
+  const candidate = asRecord(result);
+  return (
+    candidate !== null &&
+    candidate["resultType"] === "input_required" &&
+    candidate["requestState"] === null &&
+    asRecord(candidate["inputRequests"]) !== null
+  );
+};
+
 const factsOfRequest = (event: ChainSourceEvent): RequestFacts => {
   const payload = event.payload ?? {};
   if (event.type !== "MCP_JSONRPC_REQUEST" || payload["method"] !== "tools/call") {
@@ -98,7 +118,7 @@ const factsOfResponse = (event: ChainSourceEvent): ResponseFacts => {
   // A response is a tools/call response only through its pair correlation:
   // the caller marks requests first and passes hasToolCallPair for the group.
   const result = payload["result"];
-  if (isInputRequiredResult(result)) {
+  if (isInputRequiredStoredResult(result)) {
     return {
       isToolCall: true,
       isInputRequired: true,
