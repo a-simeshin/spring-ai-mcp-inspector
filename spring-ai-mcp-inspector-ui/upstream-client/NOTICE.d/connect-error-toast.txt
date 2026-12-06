@@ -7,3 +7,7 @@ the inline alert from the bottom of the sidebar config pane to the top,
 right after the Transport Type selector, so both the toast and the inline
 alert are visible at the top of the viewport on any screen size. Covered
 by src/components/__tests__/Sidebar.connectFailureAlert.test.tsx.
+Issue #329 update: the toast description shows the cause once too: the
+raw message joins the reason label only when it adds detail
+(connectFailureDetail), so classified causes no longer render the
+refusal cause twice.

@@ -14,9 +14,19 @@ import { LoggingLevel } from "@modelcontextprotocol/sdk/types.js";
 // [spring-ai-mcp-inspector PATCH] Saved connections (#121).
 import type { SavedConnection } from "@/lib/types/savedConnection";
 
+// [spring-ai-mcp-inspector PATCH] Shared toast mock so the issue #329 tests
+// can assert the toast description and the dismiss-across-retries lifecycle.
+const mockToast = jest.fn();
+const mockToastDismiss = jest.fn();
 jest.mock("@/lib/hooks/useToast", () => ({
-  useToast: () => ({ toast: jest.fn().mockReturnValue({ dismiss: jest.fn() }) }),
+  useToast: () => ({ toast: mockToast }),
 }));
+
+beforeEach(() => {
+  mockToast.mockReset();
+  mockToastDismiss.mockReset();
+  mockToast.mockImplementation(() => ({ dismiss: mockToastDismiss }));
+});
 
 beforeAll(() => {
   window.matchMedia =
@@ -93,21 +103,30 @@ describe("Sidebar connect-failure alert", () => {
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
 
-  it("renders a role=alert with the failure reason and message", () => {
+  it("renders a role=alert with the failure cause exactly once (issue #329)", () => {
+    // Exact wire shape for a dead URL through the proxy: MCP_CONNECT_FAILED /
+    // connection_refused with the generic classified message from
+    // ProxyConnectFailure.classify.
     renderSidebar({
       connectionError: {
         code: "MCP_CONNECT_FAILED",
         reason: "connection_refused",
-        message: "Connection refused: connect ECONNREFUSED 127.0.0.1:9999",
+        message: "connection to the MCP server was refused",
         retryable: true,
       },
     });
 
     const alert = screen.getByRole("alert");
     expect(alert).toHaveTextContent("Connection refused");
-    expect(alert).toHaveTextContent(
-      "Connection refused: connect ECONNREFUSED 127.0.0.1:9999",
+    expect((alert.textContent?.match(/Connection refused/g) ?? []).length).toBe(
+      1,
     );
+    // The classified proxy message restates the label; rendering it would
+    // duplicate the refusal cause.
+    expect(alert).not.toHaveTextContent(
+      "connection to the MCP server was refused",
+    );
+    expect(screen.getByTestId("retry-connect-button")).toBeInTheDocument();
   });
 
   it("renders a DNS reason for dns failures", () => {
@@ -203,7 +222,7 @@ describe("Sidebar connect-failure alert", () => {
         connectionError: {
           code: "MCP_CONNECT_FAILED",
           reason: "timeout",
-          message: "Timed out",
+          message: "connection to the MCP server timed out",
           retryable: true,
         },
       });
@@ -211,7 +230,10 @@ describe("Sidebar connect-failure alert", () => {
       const alert = screen.getByRole("alert");
       expect(alert).toHaveTextContent("Failed to connect to the MCP server");
       expect(alert).toHaveTextContent("POST /mcp request timed out");
-      expect(alert).toHaveTextContent("Timed out");
+      // The classified proxy message restates the label (issue #329).
+      expect(alert).not.toHaveTextContent(
+        "connection to the MCP server timed out",
+      );
       // No phase-specific content
       expect(alert).not.toHaveTextContent("Transport connect");
       expect(alert).not.toHaveTextContent("MCP initialize");
@@ -391,6 +413,178 @@ describe("Sidebar connect-failure alert", () => {
 
       fireEvent.click(screen.getByTestId("reset-session-button"));
       expect(onResetSession).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  // [spring-ai-mcp-inspector PATCH] Issue #329: the connect-failure surfaces
+  // show the refusal cause once, and a new connect attempt replaces or
+  // dismisses the previous failure toast (PR #166 lifecycle, pinned here).
+  describe("issue #329: cause dedupe and toast lifecycle", () => {
+    it("keeps the message for unknown, which has no label", () => {
+      renderSidebar({
+        connectionError: {
+          code: "MCP_CONNECT_FAILED",
+          reason: "unknown",
+          message: "Failed to fetch",
+          retryable: true,
+        },
+      });
+
+      expect(screen.getByRole("alert")).toHaveTextContent("Failed to fetch");
+    });
+
+    it("keeps the value-safe rejection detail for invalid_request", () => {
+      renderSidebar({
+        connectionError: {
+          code: "MCP_CONNECT_FAILED",
+          reason: "invalid_request",
+          message: "Restricted custom header name: x-debug",
+          retryable: false,
+        },
+      });
+
+      const alert = screen.getByRole("alert");
+      expect(alert).toHaveTextContent(
+        "Server rejected the request: check the custom headers",
+      );
+      expect(alert).toHaveTextContent("Restricted custom header name: x-debug");
+    });
+
+    it("shows the single cause in the toast description", () => {
+      renderSidebar({
+        connectionError: {
+          code: "MCP_CONNECT_FAILED",
+          reason: "connection_refused",
+          message: "connection to the MCP server was refused",
+          retryable: true,
+        },
+      });
+
+      expect(mockToast).toHaveBeenCalledTimes(1);
+      expect(mockToast.mock.calls[0][0]).toEqual(
+        expect.objectContaining({
+          title: "Connection Failed",
+          description: "Connection refused",
+        }),
+      );
+    });
+
+    it("keeps detail in the toast description for unknown", () => {
+      renderSidebar({
+        connectionError: {
+          code: "MCP_CONNECT_FAILED",
+          reason: "unknown",
+          message: "Failed to fetch",
+          retryable: true,
+        },
+      });
+
+      expect(mockToast.mock.calls[0][0]).toEqual(
+        expect.objectContaining({ description: "Failed to fetch" }),
+      );
+    });
+
+    it("does not repeat the generic unknown sentence in the alert (issue #454)", () => {
+      // Wire shape for an unclassified proxy failure: ProxyConnectFailure
+      // sends reason=unknown with the lowercase sentence, and the alert
+      // heading already states the same fact capitalized.
+      renderSidebar({
+        connectionError: {
+          code: "MCP_CONNECT_FAILED",
+          reason: "unknown",
+          message: "failed to connect to the MCP server",
+          retryable: true,
+        },
+      });
+
+      const alert = screen.getByRole("alert");
+      expect(alert).toHaveTextContent("Failed to connect to the MCP server");
+      // Case-sensitive needle: the lowercase detail sentence must be gone,
+      // only the heading occurrence remains.
+      expect(alert).not.toHaveTextContent(
+        "failed to connect to the MCP server",
+      );
+    });
+
+    it("drops the duplicated sentence from the toast description for generic unknown (issue #454)", () => {
+      renderSidebar({
+        connectionError: {
+          code: "MCP_CONNECT_FAILED",
+          reason: "unknown",
+          message: "failed to connect to the MCP server",
+          retryable: true,
+        },
+      });
+
+      expect(mockToast).toHaveBeenCalledTimes(1);
+      // No label and no detail for a generic unknown: the description is
+      // empty instead of repeating the toast title's cause.
+      expect(mockToast.mock.calls[0][0]).toEqual(
+        expect.objectContaining({ description: "" }),
+      );
+    });
+
+    it("dismisses the failure toast when the error clears (new Connect)", () => {
+      // connect() clears connectionError at the start of a new attempt
+      // (useConnection), and that clear must dismiss the previous failure
+      // toast instead of leaving it on screen across retries.
+      const failure: ConnectFailure = {
+        code: "MCP_CONNECT_FAILED",
+        reason: "connection_refused",
+        message: "connection to the MCP server was refused",
+        retryable: true,
+      };
+      const view = render(
+        <TooltipProvider>
+          <Sidebar {...baseProps} connectionError={failure} />
+        </TooltipProvider>,
+      );
+      expect(mockToast).toHaveBeenCalledTimes(1);
+
+      view.rerender(
+        <TooltipProvider>
+          <Sidebar {...baseProps} connectionError={null} />
+        </TooltipProvider>,
+      );
+
+      expect(mockToastDismiss).toHaveBeenCalledTimes(1);
+    });
+
+    it("replaces the previous toast when a new connect fails with a different cause", () => {
+      const view = render(
+        <TooltipProvider>
+          <Sidebar
+            {...baseProps}
+            connectionError={{
+              code: "MCP_CONNECT_FAILED",
+              reason: "connection_refused",
+              message: "connection to the MCP server was refused",
+              retryable: true,
+            }}
+          />
+        </TooltipProvider>,
+      );
+      view.rerender(
+        <TooltipProvider>
+          <Sidebar
+            {...baseProps}
+            connectionError={{
+              code: "MCP_CONNECT_FAILED",
+              reason: "dns",
+              message: "could not resolve the MCP server host name",
+              retryable: true,
+            }}
+          />
+        </TooltipProvider>,
+      );
+
+      // One dismiss for the first toast, then a fresh toast for the new
+      // failure: consecutive failures never stack.
+      expect(mockToastDismiss).toHaveBeenCalledTimes(1);
+      expect(mockToast).toHaveBeenCalledTimes(2);
+      expect(mockToast.mock.calls[1][0]).toEqual(
+        expect.objectContaining({ description: "Cannot resolve host" }),
+      );
     });
   });
 });
