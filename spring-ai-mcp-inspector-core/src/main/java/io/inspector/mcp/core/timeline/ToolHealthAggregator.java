@@ -59,12 +59,14 @@ public final class ToolHealthAggregator {
 	 * {@link ToolHealthStat} per tool, sorted by tool name.
 	 * <p>
 	 * A call is failed when its response is a JSON-RPC error, when the tool-level
-	 * {@code result.isError} flag is {@code true}, or when no response is present in the
-	 * observed window; unanswered calls are counted both in {@code noResponse} and in
-	 * {@code errors}, per java-sdk#1336. Percentiles are computed with the nearest-rank
-	 * method over the durations of answered calls (failed answers included). The input is
-	 * expected newest first, as produced by {@link TimelineService#query(TimelineQuery)};
-	 * with equal timestamps the entry listed first is treated as the most recent.
+	 * {@code result.isError} flag is {@code true}, when the response's classification is
+	 * unavailable (a truncated frame that is not a JSON object), or when no response is
+	 * present in the observed window; unanswered calls are counted both in
+	 * {@code noResponse} and in {@code errors}, per java-sdk#1336. Percentiles are
+	 * computed with the nearest-rank method over the durations of answered calls (failed
+	 * answers included). The input is expected newest first, as produced by
+	 * {@link TimelineService#query(TimelineQuery)}; with equal timestamps the entry
+	 * listed first is treated as the most recent.
 	 * @param events the timeline events to aggregate, may be {@code null}
 	 * @return an immutable list of per-tool statistics, sorted by tool name (never
 	 * {@code null}; empty when no {@code tools/call} request is present)
@@ -159,13 +161,21 @@ public final class ToolHealthAggregator {
 	/**
 	 * Returns whether a response represents a failed call: either a JSON-RPC error
 	 * response (an {@code error} member that is not JSON null) or a tool-level failure
-	 * ({@code result.isError == true}).
+	 * ({@code result.isError == true}). A truncated response whose shape carries no
+	 * classification (not a JSON object) counts as failed too: classification is
+	 * unavailable there, and unavailable must never read as success, mirroring the
+	 * conservative policy for an unanswered call. Truncated object responses always carry
+	 * their preserved classification members, so they classify exactly as the original
+	 * frame would.
 	 * @param response the response event (must not be {@code null})
-	 * @return {@code true} when the call failed
+	 * @return {@code true} when the call failed or its outcome is unclassifiable
 	 */
 	private static boolean isError(final TimelineEvent response) {
 		if (response.payload() == null) {
 			return false;
+		}
+		if (Boolean.TRUE.equals(response.truncated()) && !response.payload().isObject()) {
+			return true;
 		}
 		final JsonNode error = response.payload().get("error");
 		if (error != null && !error.isNull()) {

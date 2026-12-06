@@ -541,11 +541,14 @@ public class McpInspectorProperties {
 		private int capacity = 1000;
 
 		/**
-		 * Maximum stored size of a single recorded frame body in UTF-8 bytes
-		 * ({@code spring.ai.mcp.inspector.timeline.max-body-bytes}). Frames larger than
-		 * this are stored as a character-boundary prefix plus a truncation marker, and
-		 * the event carries the original byte count. Default {@code 65536} (64 KiB).
-		 * Values {@code <= 0} fall back to the default with a warning.
+		 * Maximum kept body prefix of a recorded frame in UTF-8 bytes
+		 * ({@code spring.ai.mcp.inspector.timeline.max-body-bytes}). Oversized frames are
+		 * stored truncated: a character-boundary prefix of at most this size plus a
+		 * truncation marker (the marker lives outside the cap), and the event carries the
+		 * original byte count. Small classification members (method, tool name, request
+		 * states, result flags, error members) are preserved separately, each capped at
+		 * 1024 bytes. Default {@code 65536} (64 KiB). Values {@code <= 0} fall back to
+		 * the default with a warning.
 		 */
 		private long maxBodyBytes = McpTrafficRecorder.DEFAULT_MAX_BODY_BYTES;
 

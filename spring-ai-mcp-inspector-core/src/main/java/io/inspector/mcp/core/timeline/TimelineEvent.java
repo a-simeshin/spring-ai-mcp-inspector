@@ -38,8 +38,9 @@ import tools.jackson.databind.node.ObjectNode;
  * @param type event type discriminator (never {@code null})
  * @param timestamp instant when the event occurred (never {@code null})
  * @param payload JSON payload of the message (may be {@code null}); a frame larger than
- * the recorded-body cap is stored as a text node holding the kept prefix plus the
- * truncation marker
+ * the recorded-body cap is stored as an object carrying the bounded classification
+ * members plus a {@code bodyPreview} text (kept prefix and truncation marker), or as the
+ * preview text node alone when the frame was not a JSON object
  * @param truncated whether {@code payload} is a truncation prefix of the original frame;
  * {@code false} on events recorded without the cap, {@code null} on legacy events read
  * back from before the field existed

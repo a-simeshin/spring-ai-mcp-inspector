@@ -117,6 +117,131 @@ describe("threadInputRequiredChains (SEP-2322 Timeline correlation)", () => {
     });
   });
 
+  it("threads a multi-round chain whose stored frames are capped", () => {
+    // Frames over the stored-body cap keep the classification members the
+    // threading reads (params.name, params.requestState, result.resultType,
+    // result.requestState, result.inputRequests) plus a bodyPreview member;
+    // the big fields are gone from the stored payload.
+    const cappedRequest = (
+      correlationId: string,
+      timestamp: string,
+      requestState?: string,
+    ): ChainSourceEvent => ({
+      id: correlationId,
+      correlationId,
+      sessionId: null,
+      type: "MCP_JSONRPC_REQUEST",
+      timestamp,
+      payload: {
+        jsonrpc: "2.0",
+        method: "tools/call",
+        params: {
+          name: "book_seat",
+          ...(requestState === undefined ? {} : { requestState }),
+        },
+        bodyPreview: '{"jsonrpc":"2.0",…[truncated: prefix 64 of 6000 bytes]}',
+      },
+    });
+    const cappedResponse = (
+      correlationId: string,
+      timestamp: string,
+      result: Record<string, unknown>,
+    ): ChainSourceEvent => ({
+      id: correlationId,
+      correlationId,
+      sessionId: null,
+      type: "MCP_JSONRPC_RESPONSE",
+      timestamp,
+      payload: {
+        jsonrpc: "2.0",
+        result,
+        bodyPreview: '{"jsonrpc":"2.0",…[truncated: prefix 64 of 6000 bytes]}',
+      },
+    });
+    const threaded = threadInputRequiredChains([
+      cappedRequest("cp1", "2026-11-02T10:00:00.000Z"),
+      cappedResponse("cp1", "2026-11-02T10:00:01.000Z", inputRequiredResult("S1")),
+      cappedRequest("cp2", "2026-11-02T10:00:05.000Z", "S1"),
+      cappedResponse("cp2", "2026-11-02T10:00:06.000Z", inputRequiredResult("S2")),
+      cappedRequest("cp3", "2026-11-02T10:00:10.000Z", "S2"),
+      // the final capped answer carries no classification members at all
+      cappedResponse("cp3", "2026-11-02T10:00:11.000Z", {}),
+    ]);
+    const chainIds = new Set(threaded.map((event) => event.chainId));
+    expect(chainIds).toEqual(new Set(["cp1"]));
+    const summary = summarizeChain(threaded);
+    expect(summary).toEqual({
+      rounds: 3,
+      toolName: "book_seat",
+      state: "completed",
+    });
+  });
+
+  it("reports an error state for a capped JSON-RPC error answer", () => {
+    // The capped stored frame keeps the error member as an object; its
+    // presence must still mark the chain as failed.
+    const cappedErrorAnswer: ChainSourceEvent = {
+      id: "ce2",
+      correlationId: "ce2",
+      sessionId: null,
+      type: "MCP_JSONRPC_RESPONSE",
+      timestamp: "2026-11-02T10:00:06.000Z",
+      payload: {
+        jsonrpc: "2.0",
+        error: { code: -32602, message: "requestState mismatch" },
+        bodyPreview: '{"jsonrpc":"2.0",…[truncated: prefix 64 of 6000 bytes]}',
+      },
+    };
+    const chain = (
+      threadInputRequiredChains([
+        {
+          id: "ce1",
+          correlationId: "ce1",
+          sessionId: null,
+          type: "MCP_JSONRPC_REQUEST",
+          timestamp: "2026-11-02T10:00:00.000Z",
+          payload: {
+            jsonrpc: "2.0",
+            method: "tools/call",
+            params: { name: "book_seat" },
+            bodyPreview: '{"jsonrpc":"2.0",…[truncated: prefix 64 of 6000 bytes]}',
+          },
+        },
+        {
+          id: "ce1r",
+          correlationId: "ce1",
+          sessionId: null,
+          type: "MCP_JSONRPC_RESPONSE",
+          timestamp: "2026-11-02T10:00:01.000Z",
+          payload: {
+            jsonrpc: "2.0",
+            result: inputRequiredResult("SE"),
+            bodyPreview: '{"jsonrpc":"2.0",…[truncated: prefix 64 of 6000 bytes]}',
+          },
+        },
+        {
+          id: "ce2q",
+          correlationId: "ce2",
+          sessionId: null,
+          type: "MCP_JSONRPC_REQUEST",
+          timestamp: "2026-11-02T10:00:05.000Z",
+          payload: {
+            jsonrpc: "2.0",
+            method: "tools/call",
+            params: { name: "book_seat", requestState: "SE" },
+            bodyPreview: '{"jsonrpc":"2.0",…[truncated: prefix 64 of 6000 bytes]}',
+          },
+        },
+        cappedErrorAnswer,
+      ]).filter((event) => event.chainId !== null) as ChainSourceEvent[]
+    ).slice();
+    expect(summarizeChain(chain)).toEqual({
+      rounds: 2,
+      toolName: "book_seat",
+      state: "error",
+    });
+  });
+
   it("keeps interleaved chains with distinct requestStates disjoint", () => {
     const threaded = threadInputRequiredChains([
       request("a1", "2026-11-02T10:00:00.000Z"),

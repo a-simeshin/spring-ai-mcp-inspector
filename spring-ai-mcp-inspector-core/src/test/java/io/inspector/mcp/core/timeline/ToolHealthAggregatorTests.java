@@ -27,6 +27,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.JsonNodeFactory;
 import tools.jackson.databind.node.ObjectNode;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -275,6 +276,43 @@ class ToolHealthAggregatorTests {
 			assertThat(stats).hasSize(1);
 			assertThat(stats.get(0).method()).isEqualTo(ToolHealthAggregator.UNKNOWN_TOOL);
 			assertThat(stats.get(0).calls()).isEqualTo(1);
+		}
+
+		@Test
+		@DisplayName("a truncated response without a classifiable shape counts as failed, not successful")
+		void truncatedNonObjectResponseIsFailedNotSuccessful() {
+			// given: the capped preview of a response frame that was not a JSON object
+			final List<TimelineEvent> events = List.of(requestEvent("t1", "big", BASE),
+					new TimelineEvent(UUID.randomUUID().toString(), "t1", "s-1", TimelineEventType.MCP_JSONRPC_RESPONSE,
+							BASE.plusMillis(10),
+							JsonNodeFactory.instance
+								.stringNode("{\"jsonrpc\":\"2.0\"…[truncated: prefix 12 of 4096 bytes]}"),
+							Boolean.TRUE, 4096L));
+			// when
+			final List<ToolHealthStat> stats = ToolHealthAggregator.computeToolHealth(events);
+			// then: classification is unavailable here, which must never read as success
+			assertThat(stats).hasSize(1);
+			assertThat(stats.get(0).calls()).isEqualTo(1);
+			assertThat(stats.get(0).errors()).isEqualTo(1);
+			assertThat(stats.get(0).lastIsError()).isTrue();
+		}
+
+		@Test
+		@DisplayName("a legacy textual payload without truncation metadata keeps the legacy success semantics")
+		void legacyTextualPayloadWithoutTruncationKeepsLegacySemantics() {
+			// given: an event recorded before the cap existed (truncated unset on
+			// read-back)
+			final List<TimelineEvent> events = List.of(requestEvent("t2", "old", BASE),
+					new TimelineEvent(UUID.randomUUID().toString(), "t2", "s-1", TimelineEventType.MCP_JSONRPC_RESPONSE,
+							BASE.plusMillis(10), JsonNodeFactory.instance.stringNode("{\"jsonrpc\":\"2.0\"}"), null,
+							null));
+			// when
+			final List<ToolHealthStat> stats = ToolHealthAggregator.computeToolHealth(events);
+			// then
+			assertThat(stats).hasSize(1);
+			assertThat(stats.get(0).calls()).isEqualTo(1);
+			assertThat(stats.get(0).errors()).isZero();
+			assertThat(stats.get(0).lastIsError()).isFalse();
 		}
 
 	}
