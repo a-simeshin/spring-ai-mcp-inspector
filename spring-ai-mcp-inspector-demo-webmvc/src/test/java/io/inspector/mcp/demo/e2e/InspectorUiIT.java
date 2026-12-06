@@ -19,6 +19,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.logging.Level;
@@ -63,6 +64,11 @@ import org.springframework.boot.builder.SpringApplicationBuilder;
 import org.springframework.boot.web.server.context.WebServerApplicationContext;
 import org.springframework.context.ConfigurableApplicationContext;
 
+import io.inspector.mcp.core.timeline.McpTrafficRecorder;
+import io.inspector.mcp.core.timeline.TimelineEvent;
+import io.inspector.mcp.core.timeline.TimelineEventType;
+import io.inspector.mcp.core.timeline.TimelineQuery;
+import io.inspector.mcp.core.timeline.TimelineService;
 import io.inspector.mcp.demo.DemoApplication;
 
 import static com.codeborne.selenide.Condition.attributeMatching;
@@ -6393,6 +6399,104 @@ class InspectorUiIT {
 			assertRowsSatisfyLayoutContract(measureTimelineRows());
 			Assertions.assertTrue(ResponsiveTestHelpers.noHorizontalDocumentOverflow(),
 					"document.documentElement must not overflow horizontally at 375px");
+		}
+
+	}
+
+	// =====================================================================
+	// Timeline session error row: the typed upstream SSE size-cap error
+	// surfaces on the affected session's timeline (issue #426)
+	// =====================================================================
+
+	/**
+	 * Live end-to-end coverage for the typed upstream session error row (issue #426, PR
+	 * #469 review follow-up). The proxy records the SDK's typed SSE size-cap
+	 * {@code McpTransportException} as {@code MCP_SESSION_ERROR} on the affected session,
+	 * and the Timeline renders the verbatim message. The fixture is safe by contract: the
+	 * event is injected through the production recording API carrying the verbatim
+	 * mcp-core 2.1.0 message, so no oversized payload is ever sent; the real 16 MiB cap
+	 * stays pinned by {@code UpstreamSseSizeCapTests}.
+	 */
+	@Nested
+	@DisplayName("Timeline session error row (issue #426)")
+	@TestInstance(TestInstance.Lifecycle.PER_CLASS)
+	class TimelineSessionError {
+
+		/**
+		 * The verbatim message mcp-core 2.1.0 puts on the typed SSE size-cap
+		 * {@code McpTransportException} ({@code ResponseBodyHandlers$SseEventParser}
+		 * against the 16 MiB default cap) - the same string the UI renders.
+		 */
+		private static final String CAP_MESSAGE = "Inbound SSE event exceeds the maximum allowed size of 16777216 bytes";
+
+		private String sessionId;
+
+		@BeforeAll
+		void bootConnectAndInjectTypedErrorFixture() {
+			startApp(new Combo("streamable"));
+			openAndConnect();
+			// Real traffic first: the recorder holds this proxy session's id only
+			// after the session has relayed at least one request (the connect
+			// handshake itself).
+			clickTab("tools");
+			SelenideElement listTools = activePanel().$(byText("List Tools"));
+			if (listTools.exists() && listTools.isEnabled()) {
+				listTools.click();
+			}
+			activePanel().$$("[data-testid^=tool-row-]")
+				.shouldHave(CollectionCondition.sizeGreaterThan(0), Duration.ofSeconds(15));
+			final TimelineService timeline = app.getBean(TimelineService.class);
+			this.sessionId = timeline
+				.query(new TimelineQuery(null, null, null, null, List.of(TimelineEventType.MCP_JSONRPC_REQUEST), 50))
+				.stream()
+				.map(TimelineEvent::sessionId)
+				.filter(Objects::nonNull)
+				.findFirst()
+				.orElseThrow(() -> new AssertionError("no recorded request carries the proxy session id"));
+			// The safe typed-error fixture (issue #426 review): the verbatim SDK
+			// message injected through the production recording API, bound to the
+			// affected session. No oversized payload anywhere.
+			app.getBean(McpTrafficRecorder.class).recordSessionError(this.sessionId, "sse_size_cap", CAP_MESSAGE);
+		}
+
+		@AfterAll
+		void shutdown() {
+			stopApp();
+		}
+
+		@Test
+		@Story("Upstream session error rendered on the affected session's timeline")
+		@Severity(SeverityLevel.CRITICAL)
+		@Description("A typed upstream SSE size-cap error recorded on the live proxy session renders in the "
+				+ "Timeline as a red row whose collapsed title carries the verbatim SDK message; clicking the "
+				+ "row expands the payload with the sse_size_cap discriminator, and the session-scoped "
+				+ "recorder query returns exactly that event, proving the message belongs to the affected "
+				+ "session.")
+		void sessionErrorRow_showsTypedMessageForAffectedSession() {
+			clickTab("timeline");
+			// The event is the newest one, so its row sits on top of the log. The
+			// collapsed title carries the full verbatim typed message (the CSS
+			// truncate class clips the glyphs, not the DOM text the assertion reads).
+			final SelenideElement row = $$("[data-testid=timeline-row]")
+				.findBy(text("Upstream error (" + CAP_MESSAGE + ")"))
+				.shouldBe(visible, Duration.ofSeconds(15));
+			// The red-family styling contract (distinct from the connect-failure
+			// amber) is pinned by TimelineTab.test.tsx; this E2E anchors on
+			// data-testid only (issue #378 gate) and shows the tint in its captures.
+			// Binding (issue #426 review): the UI log is global, so the message's
+			// membership in the affected session is proven against the recorder:
+			// the session-scoped query returns exactly the injected event.
+			final List<TimelineEvent> sessionErrors = app.getBean(TimelineService.class)
+				.query(new TimelineQuery(null, this.sessionId, null, null, List.of(TimelineEventType.MCP_SESSION_ERROR),
+						10));
+			Assertions.assertEquals(1, sessionErrors.size(), "one session error on the affected session");
+			Assertions.assertEquals(CAP_MESSAGE, sessionErrors.get(0).payload().get("message").asText(),
+					"the recorded message is the verbatim typed SDK message");
+			Selenide.screenshot("timeline-session-error-collapsed");
+			// Real input: clicking the row expands the detail with the payload.
+			row.click();
+			row.shouldHave(text("sse_size_cap"), Duration.ofSeconds(10));
+			Selenide.screenshot("timeline-session-error-expanded");
 		}
 
 	}
