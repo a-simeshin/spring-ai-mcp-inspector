@@ -60,6 +60,9 @@ public final class SseConnectProbe {
 	/** Wire signature of the mcp-core 2.0.1 bucket that hides HTTP 405-499. */
 	static final String INVALID_REQUEST_STATUS_SIGNATURE = "Invalid request. Status code:";
 
+	/** Wire signature of the mcp-core 2.1.0 bucket that hides HTTP 405-499 and 5xx. */
+	static final String RECEIVED_UNEXPECTED_STATUS_SIGNATURE = "Received unexpected status code:";
+
 	/** Content type / Allow token that identifies an SSE endpoint. */
 	private static final String EVENT_STREAM = "text/event-stream";
 
@@ -110,9 +113,10 @@ public final class SseConnectProbe {
 	 * Trigger gate (spec section 3): the probe runs only for a proxy-mode Streamable HTTP
 	 * connect whose classified failure is {@link ProxyConnectFailure.Reason#NOT_FOUND}
 	 * (the SDK "Server Not Found" bucket, HTTP 404) or
-	 * {@link ProxyConnectFailure.Reason#UNKNOWN} carrying the SDK "Failed to send
-	 * message" signature (the bucket that hides HTTP 5xx) or the SDK 2.0.1 "Invalid
-	 * request. Status code:" signature (the bucket that hides HTTP 405-499).
+	 * {@link ProxyConnectFailure.Reason#UNKNOWN} carrying one of the SDK buckets that
+	 * hide the 405/5xx family: the "Failed to send message" signature (SDK up to 2.0.x),
+	 * the 2.0.1 "Invalid request. Status code:" signature or the 2.1.0 "Received
+	 * unexpected status code:" signature.
 	 * @param failure the classified connect failure (must not be {@code null})
 	 * @param cause the original connect exception whose chain carries the SDK message
 	 * @return {@code true} when the probe should run
@@ -121,8 +125,8 @@ public final class SseConnectProbe {
 		if (failure.reason() == ProxyConnectFailure.Reason.NOT_FOUND) {
 			return true;
 		}
-		return failure.reason() == ProxyConnectFailure.Reason.UNKNOWN
-				&& (hasFailedToSendMessageSignature(cause) || hasInvalidRequestStatusSignature(cause));
+		return failure.reason() == ProxyConnectFailure.Reason.UNKNOWN && (hasFailedToSendMessageSignature(cause)
+				|| hasInvalidRequestStatusSignature(cause) || hasReceivedUnexpectedStatusSignature(cause));
 	}
 
 	private static boolean hasFailedToSendMessageSignature(final Throwable cause) {
@@ -140,6 +144,19 @@ public final class SseConnectProbe {
 	 */
 	private static boolean hasInvalidRequestStatusSignature(final Throwable cause) {
 		return hasSignature(cause, INVALID_REQUEST_STATUS_SIGNATURE);
+	}
+
+	/**
+	 * mcp-core 2.1.0 merged the 5xx and the 405-499 buckets into one
+	 * {@code McpTransportException("Received unexpected status code: N")} raised by the
+	 * streamable transport's {@code statusError} path; for the trigger matrix (spec
+	 * M2/M4: the 405/5xx family) it is the same bucket, so the 2.1.0 signature opens the
+	 * gate too.
+	 * @param cause the original connect exception whose chain carries the SDK message
+	 * @return {@code true} when some cause message starts with the 2.1.0 signature
+	 */
+	private static boolean hasReceivedUnexpectedStatusSignature(final Throwable cause) {
+		return hasSignature(cause, RECEIVED_UNEXPECTED_STATUS_SIGNATURE);
 	}
 
 	/**
