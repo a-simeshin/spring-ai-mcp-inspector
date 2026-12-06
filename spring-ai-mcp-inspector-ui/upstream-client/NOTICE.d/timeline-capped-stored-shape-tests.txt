@@ -1,0 +1,8 @@
+src/lib/__tests__/timelineChains.test.ts +
+src/lib/__tests__/toolHealth.test.ts
+Jest fixtures for the stored shape of frames over the timeline stored-body cap
+(McpTrafficRecorder max-body-bytes, PR #468): capped frames keep the small
+classification members and store identity members (params.name, requestState)
+as explicit null beyond the metadata bound; the chain threading join and the
+click-through tool filter must treat a null identity as unavailable (no join,
+no filter match) and never read bounded display text as an exact key.

@@ -177,6 +177,66 @@ describe("threadInputRequiredChains (SEP-2322 Timeline correlation)", () => {
     });
   });
 
+  it("does not join capped frames whose stored identity members are explicit null", () => {
+    // The recorder stores requestState and params.name beyond the metadata
+    // bound as explicit null (never as bounded display text): distinct chains
+    // whose states were lost must not thread through truncation markers, and
+    // an ordinary chain with fitting states still threads.
+    const cappedStored = (
+      correlationId: string,
+      timestamp: string,
+      kind: "request" | "response",
+    ): ChainSourceEvent => ({
+      id: correlationId,
+      correlationId,
+      sessionId: null,
+      type: kind === "request" ? "MCP_JSONRPC_REQUEST" : "MCP_JSONRPC_RESPONSE",
+      timestamp,
+      payload:
+        kind === "request"
+          ? {
+              jsonrpc: "2.0",
+              method: "tools/call",
+              params: { name: null, requestState: null },
+              bodyPreview: '{"jsonrpc":"2.0",…[truncated: prefix 64 of 6000 bytes]}',
+            }
+          : {
+              jsonrpc: "2.0",
+              result: {
+                resultType: "input_required",
+                inputRequests: {
+                  "req-1": { method: "elicitation/create", params: { message: "Which seat?" } },
+                },
+                requestState: null,
+              },
+              bodyPreview: '{"jsonrpc":"2.0",…[truncated: prefix 64 of 6000 bytes]}',
+            },
+    });
+    const threaded = threadInputRequiredChains([
+      cappedStored("cx1", "2026-11-02T10:00:00.000Z", "request"),
+      cappedStored("cx1", "2026-11-02T10:00:01.000Z", "response"),
+      cappedStored("cx2", "2026-11-02T10:00:02.000Z", "request"),
+      cappedStored("cx2", "2026-11-02T10:00:03.000Z", "response"),
+      request("po1", "2026-11-02T10:00:04.000Z"),
+      response("po1", "2026-11-02T10:00:05.000Z", { result: inputRequiredResult("S9") }),
+      request("po2", "2026-11-02T10:00:06.000Z", { requestState: "S9" }),
+      response("po2", "2026-11-02T10:00:07.000Z", { result: finalResult() }),
+    ]);
+    // the capped pairs stay ungrouped: identity unavailable, nothing to join on
+    const cappedIds = threaded
+      .filter((event) => event.correlationId.startsWith("cx"))
+      .map((event) => event.chainId);
+    expect(cappedIds).toEqual([null, null, null, null]);
+    const cappedSummary = summarizeChain(threaded.filter((event) => event.correlationId === "cx1"));
+    // an unavailable state still reads as awaiting-input, never as completed
+    expect(cappedSummary.state).toBe("awaiting-input");
+    // the ordinary fitting chain threads exactly as before
+    const ordinaryIds = new Set(
+      threaded.filter((event) => event.correlationId.startsWith("po")).map((event) => event.chainId),
+    );
+    expect(ordinaryIds).toEqual(new Set(["po1"]));
+  });
+
   it("reports an error state for a capped JSON-RPC error answer", () => {
     // The capped stored frame keeps the error member as an object; its
     // presence must still mark the chain as failed.

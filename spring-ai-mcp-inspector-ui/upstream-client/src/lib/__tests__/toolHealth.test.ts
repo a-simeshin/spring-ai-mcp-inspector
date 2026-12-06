@@ -126,6 +126,31 @@ describe("filterEventsByTool", () => {
     ]);
   });
 
+  it("does not match stored frames whose tool name is an explicit null", () => {
+    // Beyond the recorder's metadata bound the stored params.name is an
+    // explicit null: the filter must treat it as unavailable (no match for any
+    // real tool, no truncated-text identity), not as a name.
+    const cappedNullNamePayload = {
+      jsonrpc: "2.0",
+      id: 1,
+      method: "tools/call",
+      params: { name: null, requestState: null },
+      bodyPreview: '{"jsonrpc":"2.0",…[truncated: prefix 64 of 5000 bytes]}',
+    };
+    const events: Event[] = [
+      {
+        id: "r0",
+        correlationId: "c0",
+        type: "MCP_JSONRPC_REQUEST",
+        timestamp: TS,
+        payload: cappedNullNamePayload,
+      },
+      toolRequest("r1", "c1", "echo"),
+    ];
+    expect(toolNameOfRequest(cappedNullNamePayload)).toBeNull();
+    expect(filterEventsByTool(events, "echo").map((e) => e.id)).toEqual(["r1"]);
+  });
+
   it("keeps requests without a parseable tool name out of every filter", () => {
     const events: Event[] = [
       {

@@ -502,7 +502,10 @@ public final class McpTrafficRecorder {
 	 * ({@code method}; {@code params.name} and {@code params.requestState}; the
 	 * {@code result} members {@code resultType}, {@code inputRequests},
 	 * {@code requestState}, {@code isError}; the JSON-RPC {@code error} member), each
-	 * bounded by {@link #MAX_METADATA_FIELD_BYTES} independently of the preview;</li>
+	 * bounded by {@link #MAX_METADATA_FIELD_BYTES} independently of the preview; the
+	 * identity members ({@code params.name} and the {@code requestState} members) degrade
+	 * to an explicit JSON null beyond that bound, never to bounded display text, so
+	 * consumers cannot read a truncation marker as an exact join key;</li>
 	 * <li>{@link #BODY_PREVIEW_FIELD} carries the bounded preview: a character-boundary
 	 * prefix of at most {@code maxBodyBytes} UTF-8 bytes plus the
 	 * {@code …[truncated: prefix X of N bytes]} marker.</li>
@@ -546,8 +549,12 @@ public final class McpTrafficRecorder {
 	 * into a fresh object, so tool health classification, the timeline tool filter and
 	 * the multi-round chain grouping keep working over truncated frames. Every copied
 	 * member is bounded by {@link #MAX_METADATA_FIELD_BYTES} independently of the body
-	 * preview. Members the frame did not carry are not invented; a classification that
-	 * stays absent therefore means the original frame lacked it, not that truncation
+	 * preview. Identity members ({@code params.name} and the {@code requestState}
+	 * members) are equality keys on the consumer side (tool grouping, chain threading):
+	 * beyond the bound they are stored as an explicit JSON null instead of bounded
+	 * display text, which consumers would read as an exact key and conflate distinct
+	 * identities over. Members the frame did not carry are not invented; a classification
+	 * that stays absent therefore means the original frame lacked it, not that truncation
 	 * dropped it.
 	 * @param frame the oversized frame (an object, never {@code null})
 	 * @return the classification skeleton (never {@code null})
@@ -558,15 +565,15 @@ public final class McpTrafficRecorder {
 		final JsonNode params = frame.get("params");
 		if (params != null && params.isObject()) {
 			final ObjectNode paramsCopy = stored.putObject("params");
-			copyField(paramsCopy, "name", params.get("name"));
-			copyField(paramsCopy, "requestState", params.get("requestState"));
+			copyIdentityField(paramsCopy, "name", params.get("name"));
+			copyIdentityField(paramsCopy, "requestState", params.get("requestState"));
 		}
 		final JsonNode result = frame.get("result");
 		if (result != null && result.isObject()) {
 			final ObjectNode resultCopy = stored.putObject("result");
 			copyField(resultCopy, "resultType", result.get("resultType"));
 			copyField(resultCopy, "inputRequests", result.get("inputRequests"));
-			copyField(resultCopy, "requestState", result.get("requestState"));
+			copyIdentityField(resultCopy, "requestState", result.get("requestState"));
 			copyField(resultCopy, "isError", result.get("isError"));
 		}
 		final JsonNode error = frame.get("error");
@@ -610,6 +617,33 @@ public final class McpTrafficRecorder {
 			return;
 		}
 		target.set(name, boundedCopyOf(value, MAX_METADATA_FIELD_BYTES));
+	}
+
+	/**
+	 * Copies one identity member into the stored skeleton: the exact value when its
+	 * canonical serialization fits {@link #MAX_METADATA_FIELD_BYTES}, an explicit JSON
+	 * null otherwise. Identity members ({@code params.name}, {@code params.requestState},
+	 * {@code result.requestState}) are equality keys on the consumers' side (tool
+	 * grouping, chain threading join), so a bounded display copy would still be read as
+	 * an exact key there and could conflate identities sharing a prefix; the explicit
+	 * null marks the identity as unavailable instead. JSON null and absent members are
+	 * skipped.
+	 * @param target the stored skeleton (must not be {@code null})
+	 * @param name the member name (never {@code null})
+	 * @param value the original member ({@code null} skips the copy)
+	 */
+	private void copyIdentityField(final ObjectNode target, final String name, final JsonNode value) {
+		if (value == null || value.isNull()) {
+			return;
+		}
+		final BoundedCountingWriter out = new BoundedCountingWriter(MAX_METADATA_FIELD_BYTES);
+		NODE_TEXT_WRITER.writeValue(out, value);
+		if (out.isOverBudget()) {
+			target.putNull(name);
+		}
+		else {
+			target.set(name, value);
+		}
 	}
 
 	/**

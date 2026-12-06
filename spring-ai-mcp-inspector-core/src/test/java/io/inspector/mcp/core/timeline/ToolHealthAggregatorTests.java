@@ -279,6 +279,27 @@ class ToolHealthAggregatorTests {
 		}
 
 		@Test
+		@DisplayName("an explicit null params.name (identity lost to the cap) falls back to unknown, not to a null-string key")
+		void explicitNullToolNameFallsBackToUnknown() {
+			// given: the stored shape of a frame whose params.name exceeded the
+			// recorder's metadata bound: the member is present with an explicit null
+			final ObjectNode payload = MAPPER.createObjectNode()
+				.put("jsonrpc", "2.0")
+				.put("id", 1)
+				.put("method", "tools/call");
+			payload.putObject("params").putNull("name");
+			final List<TimelineEvent> events = List.of(new TimelineEvent(UUID.randomUUID().toString(), "z1", "s-1",
+					TimelineEventType.MCP_JSONRPC_REQUEST, BASE, payload),
+					responseWithResult("z1", false, BASE.plusMillis(10)));
+			// when
+			final List<ToolHealthStat> stats = ToolHealthAggregator.computeToolHealth(events);
+			// then
+			assertThat(stats).hasSize(1);
+			assertThat(stats.get(0).method()).isEqualTo(ToolHealthAggregator.UNKNOWN_TOOL);
+			assertThat(stats.get(0).method()).doesNotContain("null");
+		}
+
+		@Test
 		@DisplayName("a truncated response without a classifiable shape counts as failed, not successful")
 		void truncatedNonObjectResponseIsFailedNotSuccessful() {
 			// given: the capped preview of a response frame that was not a JSON object

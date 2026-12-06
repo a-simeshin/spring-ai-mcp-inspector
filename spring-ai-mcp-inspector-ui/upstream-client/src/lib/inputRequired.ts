@@ -96,7 +96,10 @@ export const isInputRequiredResult = (
     return false;
   }
   const hasRequests = candidate.inputRequests !== undefined;
-  const hasState = candidate.requestState !== undefined;
+  // A null requestState is the stored-body cap's explicit "unavailable" marker:
+  // an input_required result with inputRequests stays actionable without it.
+  const hasState =
+    candidate.requestState !== undefined && candidate.requestState !== null;
   if (!hasRequests && !hasState) {
     return false;
   }

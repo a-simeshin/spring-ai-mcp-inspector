@@ -43,8 +43,9 @@ import tools.jackson.databind.JsonNode;
 public final class ToolHealthAggregator {
 
 	/**
-	 * Group name for {@code tools/call} requests whose {@code params.name} is absent or
-	 * not a scalar value.
+	 * Group name for {@code tools/call} requests whose {@code params.name} is absent, an
+	 * explicit JSON null (the identity did not fit the stored-body cap's metadata bound),
+	 * or not a scalar value.
 	 */
 	static final String UNKNOWN_TOOL = "unknown";
 
@@ -155,7 +156,9 @@ public final class ToolHealthAggregator {
 			return UNKNOWN_TOOL;
 		}
 		final JsonNode name = event.payload().path("params").path("name");
-		return (name.isValueNode()) ? name.asText() : UNKNOWN_TOOL;
+		// An explicit JSON null is the stored "identity unavailable" marker: it lands
+		// in the unknown bucket, never in a key that pretends to be a tool name.
+		return (name.isValueNode() && !name.isNull()) ? name.asText() : UNKNOWN_TOOL;
 	}
 
 	/**
