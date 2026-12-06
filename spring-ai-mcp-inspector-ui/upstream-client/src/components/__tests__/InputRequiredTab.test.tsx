@@ -83,6 +83,16 @@ const selectInside = (testId: string): HTMLSelectElement => {
   return select as HTMLSelectElement;
 };
 
+const ariaInvalid = (testId: string): string | null => {
+  const control = screen
+    .getByTestId(testId)
+    .querySelector("input, select");
+  if (!control) {
+    throw new Error(`no input or select inside ${testId}`);
+  }
+  return control.getAttribute("aria-invalid");
+};
+
 describe("InputRequiredTab (SEP-2322 panel)", () => {
   beforeEach(() => {
     mockOnSubmit.mockClear();
@@ -186,6 +196,115 @@ describe("InputRequiredTab (SEP-2322 panel)", () => {
     fireEvent.click(screen.getByTestId("input-required-submit"));
     const [, responses] = mockOnSubmit.mock.calls[0];
     expect(Object.keys(responses).sort()).toEqual(["req-1", "req-2"]);
+  });
+
+  it("walks the per-field aria-invalid marking across control types (#373)", () => {
+    const allChain: PendingInputChain = {
+      ...schemaChain,
+      requests: {
+        "req-1": {
+          method: "elicitation/create",
+          params: {
+            message: "Which seat?",
+            requestedSchema: {
+              type: "object" as const,
+              properties: {
+                seat: { type: "string" as const, title: "Seat" },
+                cabin: { title: "Cabin", enum: ["economy", "business"] },
+                bags: { type: "integer" as const, title: "Bags" },
+                priority: { type: "boolean" as const, title: "Priority" },
+              },
+              required: ["seat", "cabin", "bags", "priority"],
+            },
+          },
+        },
+      },
+    };
+    renderTab([allChain]);
+    const submit = () => screen.getByTestId("input-required-submit");
+    // string: aria-invalid plus the red highlight on the failing control
+    fireEvent.click(submit());
+    expect(mockOnSubmit).not.toHaveBeenCalled();
+    expect(screen.getByTestId("input-required-validation-error").textContent).toBe(
+      "Required field missing: req-1/seat",
+    );
+    expect(ariaInvalid("input-request-req-1-field-seat")).toBe("true");
+    expect(inputInside("input-request-req-1-field-seat").className).toContain(
+      "border-red-500",
+    );
+    // the mark is linked to the inline message via aria-describedby (#373)
+    const seatControl = inputInside("input-request-req-1-field-seat");
+    const describedBy = seatControl.getAttribute("aria-describedby");
+    expect(describedBy).toBe("input-required-validation-error-42");
+    expect(
+      screen.getByTestId("input-required-validation-error").id,
+    ).toBe(describedBy);
+    // unrelated controls must not reference the message while the seat
+    // error is active: the id goes only to the marked control (#373)
+    expect(
+      selectInside("input-request-req-1-field-cabin").getAttribute(
+        "aria-describedby",
+      ),
+    ).toBeNull();
+    expect(
+      inputInside("input-request-req-1-field-bags").getAttribute(
+        "aria-describedby",
+      ),
+    ).toBeNull();
+    expect(
+      inputInside("input-request-req-1-field-priority").getAttribute(
+        "aria-describedby",
+      ),
+    ).toBeNull();
+    fireEvent.change(inputInside("input-request-req-1-field-seat"), {
+      target: { value: "12A" },
+    });
+    // enum select
+    fireEvent.click(submit());
+    expect(screen.getByTestId("input-required-validation-error").textContent).toBe(
+      "Required field missing: req-1/cabin",
+    );
+    expect(ariaInvalid("input-request-req-1-field-cabin")).toBe("true");
+    fireEvent.change(selectInside("input-request-req-1-field-cabin"), {
+      target: { value: "economy" },
+    });
+    // number
+    fireEvent.click(submit());
+    expect(screen.getByTestId("input-required-validation-error").textContent).toBe(
+      "Required field missing: req-1/bags",
+    );
+    expect(ariaInvalid("input-request-req-1-field-bags")).toBe("true");
+    expect(inputInside("input-request-req-1-field-bags").className).toContain(
+      "border-red-500",
+    );
+    fireEvent.change(inputInside("input-request-req-1-field-bags"), {
+      target: { value: "2" },
+    });
+    // boolean checkbox: red ring instead of a border
+    fireEvent.click(submit());
+    expect(screen.getByTestId("input-required-validation-error").textContent).toBe(
+      "Required field missing: req-1/priority",
+    );
+    expect(ariaInvalid("input-request-req-1-field-priority")).toBe("true");
+    expect(inputInside("input-request-req-1-field-priority").className).toContain(
+      "ring-red-500",
+    );
+    fireEvent.click(inputInside("input-request-req-1-field-priority"));
+    fireEvent.click(submit());
+    expect(mockOnSubmit).toHaveBeenCalledTimes(1);
+  });
+
+  it("clears the per-field mark as soon as the marked field is filled (#373)", () => {
+    renderTab([schemaChain]);
+    fireEvent.click(screen.getByTestId("input-required-submit"));
+    const seat = inputInside("input-request-req-1-field-seat");
+    expect(seat.getAttribute("aria-invalid")).toBe("true");
+    expect(seat.className).toContain("border-red-500");
+    fireEvent.change(seat, { target: { value: "12A" } });
+    expect(seat.getAttribute("aria-invalid")).toBeNull();
+    expect(seat.className).not.toContain("border-red-500");
+    fireEvent.click(screen.getByTestId("input-required-submit"));
+    expect(mockOnSubmit).toHaveBeenCalledTimes(1);
   });
 
   it("cancels the chain instead of answering it", () => {

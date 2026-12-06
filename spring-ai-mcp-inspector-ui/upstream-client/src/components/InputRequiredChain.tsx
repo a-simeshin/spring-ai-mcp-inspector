@@ -16,7 +16,11 @@ import { JsonSchemaType } from "@/utils/jsonUtils";
 // elicitation/create-shaped requests (params.message + params.requestedSchema)
 // that is { action: "accept", content: {...} }, mirroring the legacy
 // ElicitationResponse shape; requests without a usable schema fall back to a
-// raw JSON editor so no pending request is ever unanswerable.
+// raw JSON editor so no pending request is ever unanswerable. Per-field
+// validation marking (#373): a required field left empty fails Submit
+// with the inline message naming it and also marks the failing control
+// itself (aria-invalid plus a red highlight), so the field is
+// identifiable at a glance.
 
 export interface PendingInputChain {
   /** Client-side correlation id, stable across all rounds of the chain. */
@@ -62,6 +66,8 @@ interface FieldControlProps {
   fieldSchema: JsonSchemaType;
   required: boolean;
   value: unknown;
+  invalid: boolean;
+  describedBy: string | undefined;
   onChange: (value: unknown) => void;
 }
 
@@ -76,6 +82,8 @@ const FieldControl = ({
   fieldSchema,
   required,
   value,
+  invalid,
+  describedBy,
   onChange,
 }: FieldControlProps) => {
   const testId = `input-request-${requestId}-field-${name}`;
@@ -92,7 +100,13 @@ const FieldControl = ({
           {required ? " *" : ""}
         </span>
         <select
-          className="w-full p-2 border rounded bg-background"
+          className={
+            invalid
+              ? "w-full p-2 border rounded bg-background border-red-500"
+              : "w-full p-2 border rounded bg-background"
+          }
+          aria-invalid={invalid || undefined}
+          aria-describedby={describedBy}
           value={typeof value === "string" ? value : ""}
           onChange={(e) => onChange(e.target.value)}
         >
@@ -111,7 +125,11 @@ const FieldControl = ({
       <label className="flex items-center gap-2 text-sm" data-testid={testId}>
         <input
           type="checkbox"
-          className="w-4 h-4"
+          className={
+            invalid ? "w-4 h-4 ring-2 ring-red-500 rounded" : "w-4 h-4"
+          }
+          aria-invalid={invalid || undefined}
+          aria-describedby={describedBy}
           checked={value === true}
           onChange={(e) => onChange(e.target.checked)}
         />
@@ -131,7 +149,13 @@ const FieldControl = ({
         </span>
         <input
           type="number"
-          className="w-full p-2 border rounded bg-background"
+          className={
+            invalid
+              ? "w-full p-2 border rounded bg-background border-red-500"
+              : "w-full p-2 border rounded bg-background"
+          }
+          aria-invalid={invalid || undefined}
+          aria-describedby={describedBy}
           value={value === undefined || value === null ? "" : String(value)}
           onChange={(e) =>
             onChange(e.target.value === "" ? undefined : Number(e.target.value))
@@ -148,7 +172,13 @@ const FieldControl = ({
       </span>
       <input
         type="text"
-        className="w-full p-2 border rounded bg-background"
+        className={
+          invalid
+            ? "w-full p-2 border rounded bg-background border-red-500"
+            : "w-full p-2 border rounded bg-background"
+        }
+        aria-invalid={invalid || undefined}
+        aria-describedby={describedBy}
         value={typeof value === "string" ? value : ""}
         onChange={(e) => onChange(e.target.value)}
       />
@@ -163,6 +193,8 @@ const InputRequestForm = ({
   schema,
   values,
   rawJson,
+  invalidField,
+  describedBy,
   onValueChange,
   onRawJsonChange,
 }: {
@@ -171,6 +203,8 @@ const InputRequestForm = ({
   schema: JsonSchemaType | null;
   values: Record<string, unknown>;
   rawJson: string;
+  invalidField: string | null;
+  describedBy: string | undefined;
   onValueChange: (name: string, value: unknown) => void;
   onRawJsonChange: (text: string) => void;
 }) => {
@@ -194,17 +228,25 @@ const InputRequestForm = ({
       {message && <p className="text-sm">{message}</p>}
       {schema ? (
         <div className="space-y-2">
-          {Object.entries(properties).map(([name, fieldSchema]) => (
-            <FieldControl
-              key={name}
-              requestId={requestId}
-              name={name}
-              fieldSchema={fieldSchema}
-              required={required.has(name)}
-              value={values[name]}
-              onChange={(value) => onValueChange(name, value)}
-            />
-          ))}
+          {Object.entries(properties).map(([name, fieldSchema]) => {
+            // the error id goes only to the control that is marked
+            // aria-invalid: unrelated controls must not reference the
+            // inline message
+            const invalid = invalidField === `${requestId}/${name}`;
+            return (
+              <FieldControl
+                key={name}
+                requestId={requestId}
+                name={name}
+                fieldSchema={fieldSchema}
+                required={required.has(name)}
+                value={values[name]}
+                invalid={invalid}
+                describedBy={invalid ? describedBy : undefined}
+                onChange={(value) => onValueChange(name, value)}
+              />
+            );
+          })}
         </div>
       ) : (
         <label className="block text-sm">
@@ -257,6 +299,7 @@ const InputRequiredChainCard = ({
 }: InputRequiredChainProps) => {
   const [drafts, setDrafts] = useState<Record<string, RequestDraft>>({});
   const [validationError, setValidationError] = useState<string | null>(null);
+  const [invalidField, setInvalidField] = useState<string | null>(null);
 
   // A new round of the same chain can reuse request ids with fresh params:
   // re-derive the drafts (schemas included) whenever the round changes, while
@@ -280,6 +323,7 @@ const InputRequiredChainCard = ({
   };
 
   const handleSubmit = () => {
+    setInvalidField(null);
     const responses: InputResponses = {};
     for (const [requestId, request] of Object.entries(chain.requests)) {
       const draft = drafts[requestId] ?? draftOf(request);
@@ -289,6 +333,7 @@ const InputRequiredChainCard = ({
           const value = draft.values[field];
           if (value === undefined || value === null || value === "") {
             setValidationError(`Required field missing: ${requestId}/${field}`);
+            setInvalidField(`${requestId}/${field}`);
             return;
           }
         }
@@ -305,8 +350,12 @@ const InputRequiredChainCard = ({
       }
     }
     setValidationError(null);
+    setInvalidField(null);
     onSubmit(chain, responses);
   };
+
+  const validationErrorId =
+    `input-required-validation-error-${chain.correlationId}`;
 
   const toolName =
     typeof chain.originalParams.name === "string"
@@ -352,11 +401,18 @@ const InputRequiredChainCard = ({
               schema={draft.schema}
               values={draft.values}
               rawJson={draft.rawJson}
-              onValueChange={(name, value) =>
+              invalidField={invalidField}
+              describedBy={
+                invalidField !== null ? validationErrorId : undefined
+              }
+              onValueChange={(name, value) => {
                 setDraft(requestId, {
                   values: { ...draft.values, [name]: value },
-                })
-              }
+                });
+                setInvalidField((prev) =>
+                  prev === `${requestId}/${name}` ? null : prev,
+                );
+              }}
               onRawJsonChange={(text) => setDraft(requestId, { rawJson: text })}
             />
           );
@@ -370,6 +426,7 @@ const InputRequiredChainCard = ({
       </div>
       {validationError && (
         <div
+          id={validationErrorId}
           data-testid="input-required-validation-error"
           className="p-3 bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded-md text-sm text-red-600 dark:text-red-400"
         >
