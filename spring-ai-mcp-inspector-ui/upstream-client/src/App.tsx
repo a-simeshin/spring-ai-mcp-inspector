@@ -58,6 +58,7 @@ import {
 } from "./lib/hooks/useDraggablePane";
 // [spring-ai-mcp-inspector PATCH] Compact (<1024px) layout switch (#60).
 import { useIsCompactLayout } from "./lib/hooks/useIsCompactLayout";
+import { useToast } from "./lib/hooks/useToast";
 // [spring-ai-mcp-inspector PATCH] useKeepAlive feeds the Connection pane
 // "Last keep-alive: Xs ago" indicator and the stale-connection warning banner
 // (#235, t_3925eae7).
@@ -1186,12 +1187,23 @@ const App = () => {
     );
   }, [connectionTimeout]);
 
+  // [spring-ai-mcp-inspector PATCH] issue #433: a Connect click rejected
+  // by validateServerUrl must name the problem in a toast, not only in
+  // the input's inline error, so the rejection is never a silent dead end.
+  const { toast } = useToast();
   const handleConnectRequest = useCallback(() => {
     if (transportType !== "stdio") {
       setUrlTouched(true);
       const result = validateServerUrl(sseUrl);
       setUrlError(result.isValid ? null : result.errorMessage);
       if (!result.isValid) {
+        // [spring-ai-mcp-inspector PATCH] issue #433: destructive toast
+        // alongside the inline error; no connect request is issued.
+        toast({
+          title: "Invalid server URL",
+          description: result.errorMessage ?? undefined,
+          variant: "destructive",
+        });
         return;
       }
     }
@@ -1212,6 +1224,7 @@ const App = () => {
     handleConnect,
     connectionType,
     connectionTimeout,
+    toast,
   ]);
 
   const onOAuthConnect = useCallback(
@@ -2890,9 +2903,11 @@ const App = () => {
                   as the sidebar CTA, so an empty or invalid server URL
                   disables the button and shows the URL validation error
                   instead of connecting. */}
+              {/* [spring-ai-mcp-inspector PATCH] issue #433: preventDefault on mousedown keeps focus in the URL field; otherwise the blur handler disables this button before the browser delivers the click, and the rejection toast never fires. */}
               <Button
                 data-testid="empty-state-connect-button"
                 onClick={handleConnectRequest}
+                onMouseDown={(e) => e.preventDefault()}
                 disabled={
                   (transportType !== "stdio" && !!urlError) ||
                   (connectionType === "proxy" && !!timeoutError)

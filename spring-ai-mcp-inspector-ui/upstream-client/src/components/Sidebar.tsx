@@ -963,9 +963,13 @@ const Sidebar = ({
                     className={`font-mono ${urlError ? "border-red-500 focus-visible:ring-red-500" : ""}`}
                   />
                 )}
-                {/* [spring-ai-mcp-inspector PATCH] Render URL validation error below input. */}
+                {/* [spring-ai-mcp-inspector PATCH] Render URL validation error below input; data-testid anchors the demo E2E regression IT (issue #433). */}
                 {urlError && (
-                  <p className="text-xs text-red-500 mt-1" role="alert">
+                  <p
+                    className="text-xs text-red-500 mt-1"
+                    role="alert"
+                    data-testid="sidebar-url-error"
+                  >
                     {urlError}
                   </p>
                 )}
@@ -1633,11 +1637,13 @@ const Sidebar = ({
         )}
         {/* [spring-ai-mcp-inspector PATCH] Disable Connect when URL is invalid (non-STDIO transports). Block onConnect when invalid. */}
             {/* [spring-ai-mcp-inspector PATCH] Also block Connect when connection timeout is invalid (proxy connections only: direct never forwards the timeout, so a stale invalid persisted value must not silently lock Connect). */}
+        {/* [spring-ai-mcp-inspector PATCH] issue #433: preventDefault on mousedown keeps focus in the URL field; otherwise the blur handler disables this button before the browser delivers the click, and the rejection toast never fires. */}
         {connectionStatus !== "connected" && (
           <Button
             className="w-full"
             data-testid="sidebar-connect-button"
             onClick={onConnect}
+            onMouseDown={(e) => e.preventDefault()}
             disabled={
               (transportType !== "stdio" && !!urlError) ||
               (connectionType === "proxy" && !!timeoutError)

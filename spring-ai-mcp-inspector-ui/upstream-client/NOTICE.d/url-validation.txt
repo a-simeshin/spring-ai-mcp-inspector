@@ -9,3 +9,25 @@ message on blur and input, and disables the Connect button while the
 value is invalid. Covered by
 src/utils/__tests__/urlValidation.test.ts (validateServerUrl suite) and
 src/components/__tests__/Sidebar.urlValidation.test.tsx (UI test suite).
+
+2026-11-30 (issue #433): src/App.tsx handleConnectRequest (the shared
+handler behind both Connect CTAs) now also raises a destructive toast
+("Invalid server URL" plus the validator message) when a Connect click
+is rejected by validateServerUrl, so the click always carries visible
+feedback and no connect request is issued. Covered by
+src/__tests__/App.sidebarConnectValidation.test.tsx and
+src/__tests__/App.emptyStateConnect.test.tsx (toast payload pinned on
+both Connect buttons).
+
+2026-12-06 (issue #433 rework): in a real browser the Connect click on a
+focused URL field started with pointerdown, blurred the input, and the
+blur handler set the URL error, which disabled both Connect CTAs before
+the click was delivered; the validating handler never ran and the
+rejection toast never fired. Fix: onMouseDown preventDefault on both
+CTAs (the sidebar CTA in src/components/Sidebar.tsx and the empty-state
+canvas CTA in src/App.tsx) keeps focus in the field, so the click
+reaches handleConnectRequest and the rejection surfaces as the toast
+plus the inline error. The sidebar inline error also carries
+data-testid=sidebar-url-error to anchor the demo E2E regression IT
+(InspectorUiIT$MalformedUrl: real-browser click on both Connect
+buttons; red on the pre-fix head, green with this fix).
