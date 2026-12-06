@@ -157,8 +157,10 @@ public record ProxyConnectFailure(Reason reason, String message) {
 	/**
 	 * Message signature the MCP Java SDK puts on the typed SSE size-cap
 	 * {@code McpTransportException} (both the per-line and the accumulated-event bound
-	 * name "the maximum allowed size" plus the byte count, verified against mcp-core
-	 * 2.0.1 sources and pinned by {@code UpstreamSseSizeCapTests}).
+	 * name "the maximum allowed size" plus the byte count, verified against the mcp-core
+	 * 2.1.0 sources on this head ({@code ResponseBodyHandlers$SseEventParser} and
+	 * {@code $Utf8LineDecoder} throw the typed error) and pinned by
+	 * {@code UpstreamSseSizeCapTests}).
 	 */
 	private static final String SSE_SIZE_CAP_SIGNATURE = "exceeds the maximum allowed size";
 
