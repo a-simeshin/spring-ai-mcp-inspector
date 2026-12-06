@@ -228,19 +228,25 @@ const InputRequestForm = ({
       {message && <p className="text-sm">{message}</p>}
       {schema ? (
         <div className="space-y-2">
-          {Object.entries(properties).map(([name, fieldSchema]) => (
-            <FieldControl
-              key={name}
-              requestId={requestId}
-              name={name}
-              fieldSchema={fieldSchema}
-              required={required.has(name)}
-              value={values[name]}
-              invalid={invalidField === `${requestId}/${name}`}
-              describedBy={describedBy}
-              onChange={(value) => onValueChange(name, value)}
-            />
-          ))}
+          {Object.entries(properties).map(([name, fieldSchema]) => {
+            // the error id goes only to the control that is marked
+            // aria-invalid: unrelated controls must not reference the
+            // inline message
+            const invalid = invalidField === `${requestId}/${name}`;
+            return (
+              <FieldControl
+                key={name}
+                requestId={requestId}
+                name={name}
+                fieldSchema={fieldSchema}
+                required={required.has(name)}
+                value={values[name]}
+                invalid={invalid}
+                describedBy={invalid ? describedBy : undefined}
+                onChange={(value) => onValueChange(name, value)}
+              />
+            );
+          })}
         </div>
       ) : (
         <label className="block text-sm">

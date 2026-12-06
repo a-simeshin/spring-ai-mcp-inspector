@@ -239,6 +239,23 @@ describe("InputRequiredTab (SEP-2322 panel)", () => {
     expect(
       screen.getByTestId("input-required-validation-error").id,
     ).toBe(describedBy);
+    // unrelated controls must not reference the message while the seat
+    // error is active: the id goes only to the marked control (#373)
+    expect(
+      selectInside("input-request-req-1-field-cabin").getAttribute(
+        "aria-describedby",
+      ),
+    ).toBeNull();
+    expect(
+      inputInside("input-request-req-1-field-bags").getAttribute(
+        "aria-describedby",
+      ),
+    ).toBeNull();
+    expect(
+      inputInside("input-request-req-1-field-priority").getAttribute(
+        "aria-describedby",
+      ),
+    ).toBeNull();
     fireEvent.change(inputInside("input-request-req-1-field-seat"), {
       target: { value: "12A" },
     });
