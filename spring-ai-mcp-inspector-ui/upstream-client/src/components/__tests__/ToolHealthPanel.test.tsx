@@ -1,9 +1,10 @@
 // [spring-ai-mcp-inspector PATCH] Tool Health panel tests (#370): wire
 // contract, sorting anchors, click-through callback, the empty / disabled /
 // error states mirroring the ClientsTab handling, the out-of-order
-// completion pins for the poll staleness guard, and the slow-response pin
-// (responses consistently slower than the interval still apply in start
-// order).
+// completion pins for the poll staleness guard (stale successes, bodies,
+// failures, 404 and non-OK responses), the slow-response pin (responses
+// consistently slower than the interval still apply in start order), the
+// 404 poll-stop pin observed over fake timers and the unmount cleanup pin.
 import { render, screen, waitFor, fireEvent, cleanup, act } from "@testing-library/react";
 import "@testing-library/jest-dom";
 import { ToolHealthPanel } from "../ToolHealthPanel";
@@ -157,12 +158,17 @@ describe("ToolHealthPanel", () => {
     await waitFor(() => expect(screen.getByTestId("tool-health-empty")).toBeInTheDocument());
   });
 
-  it("renders the disabled state on 404 (timeline subsystem off)", async () => {
+  it("renders the disabled state on 404 and stops polling (timeline subsystem off)", async () => {
     const fetchMock = mockFetch({ status: 404 });
+    jest.useFakeTimers();
     render(<ToolHealthPanel onFilterTool={jest.fn()} />);
     await waitFor(() => expect(screen.getByTestId("tool-health-disabled")).toBeInTheDocument());
-    // The poll stops after the 404: no further probes fire.
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    // The poll stops after the 404: no further probes fire even across two
+    // more 3s interval ticks (a real-time 0ms window could never observe the
+    // interval, so the stop is asserted over fake timers).
+    await act(async () => {
+      jest.advanceTimersByTime(6000);
+    });
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
@@ -171,6 +177,22 @@ describe("ToolHealthPanel", () => {
     render(<ToolHealthPanel onFilterTool={jest.fn()} />);
     await waitFor(() => expect(screen.getByTestId("tool-health-error")).toBeInTheDocument());
     expect(screen.getByRole("alert")).toHaveTextContent("HTTP 500");
+  });
+
+  it("stops polling after unmount", async () => {
+    const fetchMock = mockFetch([STAT_ECHO]);
+    jest.useFakeTimers();
+    const { unmount } = render(<ToolHealthPanel onFilterTool={jest.fn()} />);
+    await waitFor(() => expect(screen.getByTestId("tool-health-row-echo")).toBeInTheDocument());
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    // The effect cleanup cleared the interval: no further probes fire after
+    // the panel is gone, even across two more 3s interval ticks.
+    unmount();
+    await act(async () => {
+      jest.advanceTimersByTime(6000);
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
   it("keeps the newest snapshot when an older poll completes out of order", async () => {
@@ -276,6 +298,88 @@ describe("ToolHealthPanel", () => {
     });
     expect(screen.queryByTestId("tool-health-error")).not.toBeInTheDocument();
     expect(screen.getByTestId("tool-health-row-echo")).toBeInTheDocument();
+  });
+
+  it("drops a stale 404 that resolves after a newer snapshot rendered", async () => {
+    // The 404 stop sits behind the same response-arrival guard as every
+    // other stale write: a superseded poll answering 404 last must neither
+    // flip the panel into the disabled state nor stop the newer poll.
+    jest.useFakeTimers();
+    let resolveStale: (value: unknown) => void = () => {};
+    const fetchMock = jest
+      .fn()
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveStale = resolve;
+          }),
+      )
+      .mockResolvedValueOnce({ ok: true, status: 200, json: async () => [STAT_ERROR_TOOL] })
+      .mockResolvedValueOnce({ ok: true, status: 200, json: async () => [STAT_ERROR_TOOL] });
+    (global as unknown as { fetch: jest.Mock }).fetch = fetchMock;
+    render(<ToolHealthPanel onFilterTool={jest.fn()} />);
+
+    // The first poll hangs; the interval tick starts a second, newer poll.
+    await act(async () => {
+      jest.advanceTimersByTime(3000);
+    });
+    await waitFor(() => expect(screen.getByTestId("tool-health-row-errorTool")).toBeInTheDocument());
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+
+    // The stale first response completes last with a 404: dropped before
+    // any state write.
+    await act(async () => {
+      resolveStale({ ok: false, status: 404 });
+    });
+    expect(screen.getByTestId("tool-health-row-errorTool")).toBeInTheDocument();
+    expect(screen.queryByTestId("tool-health-disabled")).not.toBeInTheDocument();
+
+    // The poll was not stopped: the next tick fires a third request.
+    await act(async () => {
+      jest.advanceTimersByTime(3000);
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(screen.getByTestId("tool-health-row-errorTool")).toBeInTheDocument();
+    expect(screen.queryByTestId("tool-health-disabled")).not.toBeInTheDocument();
+  });
+
+  it("drops a stale non-OK response that resolves after a newer snapshot rendered", async () => {
+    // Same overlap with an HTTP 500: the superseded failure must not flash
+    // the older error banner over the newer table.
+    jest.useFakeTimers();
+    let resolveStale: (value: unknown) => void = () => {};
+    const fetchMock = jest
+      .fn()
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveStale = resolve;
+          }),
+      )
+      .mockResolvedValueOnce({ ok: true, status: 200, json: async () => [STAT_ERROR_TOOL] })
+      .mockResolvedValueOnce({ ok: true, status: 200, json: async () => [STAT_ERROR_TOOL] });
+    (global as unknown as { fetch: jest.Mock }).fetch = fetchMock;
+    render(<ToolHealthPanel onFilterTool={jest.fn()} />);
+
+    await act(async () => {
+      jest.advanceTimersByTime(3000);
+    });
+    await waitFor(() => expect(screen.getByTestId("tool-health-row-errorTool")).toBeInTheDocument());
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+
+    await act(async () => {
+      resolveStale({ ok: false, status: 500 });
+    });
+    expect(screen.getByTestId("tool-health-row-errorTool")).toBeInTheDocument();
+    expect(screen.queryByTestId("tool-health-error")).not.toBeInTheDocument();
+
+    // The poll was not stopped: the next tick fires a third request.
+    await act(async () => {
+      jest.advanceTimersByTime(3000);
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(screen.queryByTestId("tool-health-error")).not.toBeInTheDocument();
+    expect(screen.getByTestId("tool-health-row-errorTool")).toBeInTheDocument();
   });
 
   it("applies slow responses that consistently take longer than the poll interval", async () => {
