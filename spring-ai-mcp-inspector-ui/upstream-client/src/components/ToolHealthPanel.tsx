@@ -42,8 +42,14 @@ export const ToolHealthPanel = ({
     dir: "desc",
   });
   const pollingRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  // Monotonic token of the latest poll: the interval fires every POLL_MS even
+  // while an earlier request is still in flight, so responses can complete out
+  // of order. Only the most recent request may write panel state (stats,
+  // errors and the 404 stop included); a superseded response is dropped.
+  const fetchSeqRef = useRef(0);
 
   const fetchToolHealth = async () => {
+    const seq = ++fetchSeqRef.current;
     // Same bootstrap contract as the timeline poll: the API is mounted under
     // the configured spring.ai.mcp.inspector.path and the guard reads the raw
     // X-MCP-Inspector-Auth header from the bootstrap token.
@@ -60,6 +66,11 @@ export const ToolHealthPanel = ({
     const apiBase = (bootstrap?.inspectorPath || "/mcp-inspector").replace(/\/$/, "");
     try {
       const res = await fetch(`${apiBase}/api/timeline/tool-health`, { headers });
+      if (seq !== fetchSeqRef.current) {
+        // A newer poll superseded this one: the stale response must not
+        // replace the already-rendered newer snapshot.
+        return;
+      }
       if (res.ok) {
         const data = (await res.json()) as ToolHealthStat[];
         setStats(data);
@@ -77,6 +88,9 @@ export const ToolHealthPanel = ({
         setFetchError(`Tool health request failed: HTTP ${res.status}`);
       }
     } catch {
+      if (seq !== fetchSeqRef.current) {
+        return;
+      }
       setFetchError("Tool health request failed: network error");
     }
   };

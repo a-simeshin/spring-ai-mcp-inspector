@@ -1,7 +1,8 @@
 // [spring-ai-mcp-inspector PATCH] Tool Health panel tests (#370): wire
-// contract, sorting anchors, click-through callback, and the empty / disabled
-// / error states mirroring the ClientsTab handling.
-import { render, screen, waitFor, fireEvent, cleanup } from "@testing-library/react";
+// contract, sorting anchors, click-through callback, the empty / disabled /
+// error states mirroring the ClientsTab handling, and the out-of-order
+// completion pins for the poll staleness guard.
+import { render, screen, waitFor, fireEvent, cleanup, act } from "@testing-library/react";
 import "@testing-library/jest-dom";
 import { ToolHealthPanel } from "../ToolHealthPanel";
 import { ToolHealthStat } from "@/lib/toolHealth";
@@ -59,6 +60,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   jest.restoreAllMocks();
+  jest.useRealTimers();
 });
 
 describe("ToolHealthPanel", () => {
@@ -167,5 +169,68 @@ describe("ToolHealthPanel", () => {
     render(<ToolHealthPanel onFilterTool={jest.fn()} />);
     await waitFor(() => expect(screen.getByTestId("tool-health-error")).toBeInTheDocument());
     expect(screen.getByRole("alert")).toHaveTextContent("HTTP 500");
+  });
+
+  it("keeps the newest snapshot when an older poll completes out of order", async () => {
+    // The 3s interval fires a second poll while the first request is still in
+    // flight. When the slower older response lands after the newer snapshot
+    // already rendered, it must not overwrite the panel state.
+    jest.useFakeTimers();
+    let resolveStale: (value: unknown) => void = () => {};
+    const fetchMock = jest
+      .fn()
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveStale = resolve;
+          }),
+      )
+      .mockResolvedValueOnce({ ok: true, status: 200, json: async () => [STAT_ERROR_TOOL] });
+    (global as unknown as { fetch: jest.Mock }).fetch = fetchMock;
+    render(<ToolHealthPanel onFilterTool={jest.fn()} />);
+
+    // The first poll hangs; the interval tick starts a second, newer poll.
+    await act(async () => {
+      jest.advanceTimersByTime(3000);
+    });
+    await waitFor(() => expect(screen.getByTestId("tool-health-row-errorTool")).toBeInTheDocument());
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+
+    // The stale first response completes last with an older snapshot: dropped.
+    await act(async () => {
+      resolveStale({ ok: true, status: 200, json: async () => [] });
+    });
+    expect(screen.getByTestId("tool-health-row-errorTool")).toBeInTheDocument();
+    expect(screen.queryByTestId("tool-health-empty")).not.toBeInTheDocument();
+  });
+
+  it("ignores a stale poll failure once a newer poll already succeeded", async () => {
+    // Same overlap, failure side: a late network error from a superseded
+    // request must not surface after the newer snapshot has rendered.
+    jest.useFakeTimers();
+    let rejectStale: (reason?: unknown) => void = () => {};
+    const fetchMock = jest
+      .fn()
+      .mockImplementationOnce(
+        () =>
+          new Promise((_resolve, reject) => {
+            rejectStale = reject;
+          }),
+      )
+      .mockResolvedValueOnce({ ok: true, status: 200, json: async () => [STAT_ECHO] });
+    (global as unknown as { fetch: jest.Mock }).fetch = fetchMock;
+    render(<ToolHealthPanel onFilterTool={jest.fn()} />);
+
+    await act(async () => {
+      jest.advanceTimersByTime(3000);
+    });
+    await waitFor(() => expect(screen.getByTestId("tool-health-row-echo")).toBeInTheDocument());
+    expect(screen.queryByTestId("tool-health-error")).not.toBeInTheDocument();
+
+    await act(async () => {
+      rejectStale(new TypeError("stale request failed late"));
+    });
+    expect(screen.queryByTestId("tool-health-error")).not.toBeInTheDocument();
+    expect(screen.getByTestId("tool-health-row-echo")).toBeInTheDocument();
   });
 });

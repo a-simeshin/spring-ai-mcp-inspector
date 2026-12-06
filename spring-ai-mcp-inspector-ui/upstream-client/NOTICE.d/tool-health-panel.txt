@@ -19,5 +19,9 @@ off); role=alert error state on other non-OK responses. Data-testid anchors:
 tool-health-panel, tool-health-table, tool-health-row-<tool>,
 tool-health-sort-error-rate, tool-health-sort-p50, tool-health-sort-p95,
 tool-health-empty, tool-health-disabled, tool-health-error,
-timeline-tool-filter-clear. No upstream equivalent exists; this is a Spring AI
-MCP Inspector extension.
+timeline-tool-filter-clear. Polls are staleness-guarded: the 3s interval can
+start a new request while an earlier one is still in flight, so each poll
+carries a monotonic sequence token and a superseded response (data, error or
+404) is dropped instead of overwriting the newer snapshot; out-of-order
+completion is pinned in ToolHealthPanel.test.tsx. No upstream equivalent
+exists; this is a Spring AI MCP Inspector extension.
