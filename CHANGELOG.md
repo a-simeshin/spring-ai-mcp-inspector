@@ -19,6 +19,13 @@ MCP Inspector UI `0.22.0`, Java 17+.
   the same URL-validating connect flow as the sidebar CTA; an empty or
   invalid server URL blocks the connect with an inline error instead of
   silently falling back to the loopback demo server (#335).
+- Recorded timeline frames larger than a configurable stored-body cap are
+  kept truncated: `spring.ai.mcp.inspector.timeline.max-body-bytes`
+  (default 64 KiB) bounds the UTF-8 body stored per frame in the traffic
+  recorder; oversized frames keep a character-boundary prefix plus a
+  `…[truncated: prefix X of N bytes]` marker, and the event carries
+  `truncated`/`originalBodyBytes` metadata, so heavy tool results from
+  remote MCP servers no longer park in the host heap (#468).
 
 ### Fixes
 
