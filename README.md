@@ -478,6 +478,36 @@ system properties read once at class-initialization time, so a starter must not 
 - `-Djdk.httpclient.keepalive.timeout=30` evicts idle pooled connections before an intermediary
   silently drops them. JDK 17 defaults to `1200` seconds; JDK 20 and newer already default to `30`.
 
+### Reactor Netty keep-alive tuning (WebFlux)
+
+On the reactive stack the inspector and its proxy are served by the Reactor Netty HTTP
+server, and the browser pipelines back-to-back requests over a single keep-alive
+connection. On Reactor Netty 1.3.9 the next request can arrive before the previous server
+operations have terminated: the server then buffers it ("Buffering keep-alive request,
+previous ops not yet terminated") and dispatches it only from the previous operations'
+terminated event. When that completion is delayed by concurrent work on the event loop,
+the buffered request is stranded and the browser waits until its own request timeout
+(intermittent `HttpTimeoutException` hangs, issue #434).
+
+The webflux starter fills the Reactor Netty default
+`reactor.netty.http.server.lastFlushWhenNoRead=true`: the next request then terminates the
+stale operations inline, so the buffered-request state cannot strand. An explicit
+`-Dreactor.netty.http.server.lastFlushWhenNoRead=...` set by the host application wins, so
+that flag is also the opt-out.
+
+The default is filled when the inspector's webflux auto-configuration is constructed.
+Reactor Netty reads the property only once, when it initializes its HTTP server traffic
+handler. If your application can initialize Reactor Netty before the inspector (for
+example, it starts its own Reactor Netty HTTP server before the Spring context builds the
+inspector beans), Reactor Netty caches the unset default first, and the starter's later
+fill no longer reaches the running server even though the property is set. An application
+that may initialize Reactor Netty before the inspector must set the property explicitly at
+JVM startup:
+
+```
+-Dreactor.netty.http.server.lastFlushWhenNoRead=true
+```
+
 ### Graceful shutdown
 
 Boot defaults `server.shutdown` to `graceful`, which blocks context close until every
