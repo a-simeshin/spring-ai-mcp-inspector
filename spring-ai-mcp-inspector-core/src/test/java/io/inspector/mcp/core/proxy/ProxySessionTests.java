@@ -40,6 +40,8 @@ import io.qameta.allure.Story;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.reactivestreams.Subscriber;
+import org.reactivestreams.Subscription;
 import reactor.core.publisher.Mono;
 import reactor.core.publisher.Sinks;
 import reactor.core.scheduler.Schedulers;
@@ -744,6 +746,196 @@ class ProxySessionTests {
 			assertThat(accepted.get()).as("the frame was accepted").isTrue();
 			closer.join(TimeUnit.SECONDS.toMillis(5));
 			assertThat(closer.isAlive()).as("the close call finished").isFalse();
+			assertThat(session.isClosed()).isTrue();
+		}
+
+	}
+
+	@Nested
+	@DisplayName("drainer ownership handoff")
+	class AnswerDeliveryHandoff {
+
+		@Test
+		@Story("Replayed answer consumption")
+		@Severity(SeverityLevel.CRITICAL)
+		@Description("a frame accepted behind a stalled drainer is delivered after that drainer "
+				+ "exits on a throwing delivery callback, with no future arrival claiming the queue")
+		void emitFromTarget_frameAcceptedBehindStalledDrainer_isDeliveredWhenDeliveryThrows() throws Exception {
+			// given: the shared replay limit, exactly as both proxy stacks build the
+			// sink, and a raw Subscriber-shaped delivery callback whose first write
+			// parks and then throws out of onNext: only this shape reaches the sink's
+			// emit path (LambdaSubscriber and BaseSubscriber route the failure to
+			// onError instead), and it is the exceptional exit the ownership handoff
+			// must survive
+			final Sinks.Many<JsonNode> targetToBrowser = Sinks.many().replay().limit(ProxySession.REPLAY_BUFFER_LIMIT);
+			final McpClientTransport transport = mock(McpClientTransport.class);
+			given(transport.closeGracefully()).willReturn(Mono.empty());
+			final ProxySession session = new ProxySession("s-delivery-handoff", transport,
+					Sinks.many().unicast().onBackpressureBuffer(), targetToBrowser);
+			final JsonNode first = ProxySessionTests.this.mapper.createObjectNode().put("id", 1);
+			final JsonNode second = ProxySessionTests.this.mapper.createObjectNode().put("id", 2);
+			final CountDownLatch deliveryEntered = new CountDownLatch(1);
+			final CountDownLatch releaseDelivery = new CountDownLatch(1);
+			session.targetToBrowser().asFlux().subscribe(new Subscriber<JsonNode>() {
+
+				@Override
+				public void onSubscribe(final Subscription s) {
+					s.request(Long.MAX_VALUE);
+				}
+
+				@Override
+				public void onNext(final JsonNode frame) {
+					if (frame == first) {
+						deliveryEntered.countDown();
+						try {
+							releaseDelivery.await(10, TimeUnit.SECONDS);
+						}
+						catch (final InterruptedException ex) {
+							Thread.currentThread().interrupt();
+						}
+						// the wedged browser write blows up out of onNext
+						throw new IllegalStateException("wedged browser write");
+					}
+				}
+
+				@Override
+				public void onError(final Throwable t) {
+					// the raw shape propagates the throw instead; nothing expected here
+				}
+
+				@Override
+				public void onComplete() {
+					// nothing expected here
+				}
+			});
+
+			// when: the first frame parks the emitting thread inside the delivery
+			// callback and a second frame is accepted behind it while the flag still
+			// advertises that drainer
+			final AtomicBoolean firstAccepted = new AtomicBoolean();
+			final AtomicReference<Throwable> firstFailure = new AtomicReference<>();
+			final Thread emitter = new Thread(() -> {
+				try {
+					firstAccepted.set(session.emitFromTarget(first));
+				}
+				catch (final RuntimeException ex) {
+					firstFailure.set(ex);
+				}
+			});
+			emitter.start();
+			assertThat(deliveryEntered.await(5, TimeUnit.SECONDS))
+				.as("the emitting thread must be parked inside the delivery callback")
+				.isTrue();
+			final AtomicBoolean secondAccepted = new AtomicBoolean();
+			final Thread producer = new Thread(() -> secondAccepted.set(session.emitFromTarget(second)));
+			producer.start();
+			producer.join(TimeUnit.SECONDS.toMillis(5));
+			assertThat(producer.isAlive()).as("the producer finished").isFalse();
+			assertThat(secondAccepted.get()).as("the frame was accepted behind the stalled drainer").isTrue();
+
+			releaseDelivery.countDown();
+			emitter.join(TimeUnit.SECONDS.toMillis(5));
+			assertThat(emitter.isAlive()).as("the emitting thread finished").isFalse();
+			assertThat(firstFailure.get()).as("a throwing delivery must not end the drain or reach the emitter")
+				.isNull();
+			assertThat(firstAccepted.get()).as("the first frame was accepted").isTrue();
+
+			// then: the accepted frame is delivered with no further emission claiming
+			// the queue; a drainer that exits exceptionally between observing the
+			// empty queue and releasing its ownership used to strand exactly such a
+			// frame, and the matched request ran into its timeout
+			final Optional<JsonNode> delivered = session.targetToBrowser()
+				.asFlux()
+				.filter((frame) -> frame.get("id").intValue() == 2)
+				.next()
+				.blockOptional(Duration.ofSeconds(2));
+			assertThat(delivered).as("an accepted frame must complete without future arrivals").isPresent();
+			assertThat(delivered.get()).isSameAs(second);
+			session.close();
+		}
+
+	}
+
+	@Nested
+	@DisplayName("bounded pending-delivery backlog")
+	class PendingDeliveryBacklog {
+
+		@Test
+		@Story("Replayed answer consumption")
+		@Severity(SeverityLevel.CRITICAL)
+		@Description("with the drainer parked in a stalled delivery, the pending backlog is capped at "
+				+ "PENDING_DELIVERY_LIMIT frames: frames beyond the bound get the terminal rejection while "
+				+ "already-accepted frames keep their ordered delivery")
+		void emitFromTarget_backlogAtBound_overflowsTerminallyAndAcceptedFramesKeepOrderedDelivery() throws Exception {
+			// given: the shared replay limit and a delivery callback that parks the
+			// single drainer on the first frame, exactly the stall that grows the
+			// pending-delivery backlog
+			final Sinks.Many<JsonNode> targetToBrowser = Sinks.many().replay().limit(ProxySession.REPLAY_BUFFER_LIMIT);
+			final McpClientTransport transport = mock(McpClientTransport.class);
+			given(transport.closeGracefully()).willReturn(Mono.empty());
+			final ProxySession session = new ProxySession("s-delivery-backlog", transport,
+					Sinks.many().unicast().onBackpressureBuffer(), targetToBrowser);
+			final CountDownLatch deliveryEntered = new CountDownLatch(1);
+			final CountDownLatch releaseDelivery = new CountDownLatch(1);
+			final List<JsonNode> delivered = new ArrayList<>();
+			session.targetToBrowser().asFlux().subscribe((frame) -> {
+				delivered.add(frame);
+				if (delivered.size() == 1) {
+					deliveryEntered.countDown();
+					try {
+						releaseDelivery.await(10, TimeUnit.SECONDS);
+					}
+					catch (final InterruptedException ex) {
+						Thread.currentThread().interrupt();
+					}
+				}
+			});
+			final JsonNode first = ProxySessionTests.this.mapper.createObjectNode().put("id", 1);
+			final AtomicBoolean firstAccepted = new AtomicBoolean();
+			final Thread emitter = new Thread(() -> firstAccepted.set(session.emitFromTarget(first)));
+			emitter.start();
+			assertThat(deliveryEntered.await(5, TimeUnit.SECONDS))
+				.as("the emitting thread must be parked inside the delivery callback")
+				.isTrue();
+
+			// when: more frames than the bound arrive while the drainer is parked
+			final int bound = ProxySession.PENDING_DELIVERY_LIMIT;
+			final AtomicInteger acceptedByProducer = new AtomicInteger();
+			final List<JsonNode> rejected = new ArrayList<>();
+			final Thread producer = new Thread(() -> {
+				for (int i = 0; i < bound + 4; i++) {
+					final JsonNode frame = ProxySessionTests.this.mapper.createObjectNode().put("id", i + 2);
+					if (session.emitFromTarget(frame)) {
+						acceptedByProducer.incrementAndGet();
+					}
+					else {
+						rejected.add(frame);
+					}
+				}
+			});
+			producer.start();
+			producer.join(TimeUnit.SECONDS.toMillis(10));
+			assertThat(producer.isAlive()).as("the producer finished").isFalse();
+
+			// then: exactly one bound's worth of frames stays queued; the frames beyond
+			// the bound are terminally rejected, the same semantics as an emission into
+			// a cancelled or completed sink
+			assertThat(acceptedByProducer.get()).as("the backlog must be capped at %d frames", bound).isEqualTo(bound);
+			assertThat(rejected).as("the frames beyond the bound were rejected").hasSize(4);
+
+			// and after the gate opens every accepted frame is delivered in publication
+			// order and none of the rejected ones appears
+			releaseDelivery.countDown();
+			emitter.join(TimeUnit.SECONDS.toMillis(5));
+			assertThat(emitter.isAlive()).as("the emitting thread finished").isFalse();
+			assertThat(firstAccepted.get()).as("the first frame was accepted").isTrue();
+			assertThat(delivered).as("first frame + every accepted frame").hasSize(bound + 1);
+			assertThat(delivered.get(0)).isSameAs(first);
+			for (int i = 1; i < delivered.size(); i++) {
+				assertThat(delivered.get(i).get("id").intValue()).as("publication order at position %d", i)
+					.isEqualTo(i + 1);
+			}
+			session.close();
 			assertThat(session.isClosed()).isTrue();
 		}
 

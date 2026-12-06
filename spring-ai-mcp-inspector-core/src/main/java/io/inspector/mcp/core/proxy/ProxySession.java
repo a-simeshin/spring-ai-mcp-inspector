@@ -128,6 +128,21 @@ public final class ProxySession {
 	 */
 	public static final int REPLAY_BUFFER_LIMIT = 256;
 
+	/**
+	 * Bound on the pending-delivery backlog between {@link #emitFromTarget(JsonNode)}
+	 * acceptance and the sink append. Delivery runs outside {@link #answerFrameLock}, so
+	 * a stalled browser write parks the drainer while further frames keep arriving:
+	 * without an explicit cap the backlog would retain frames for as long as the stall
+	 * lasts. At the bound the frame is terminally rejected exactly like an emission into
+	 * a cancelled or completed sink: the caller reports rejection and the matched awaiter
+	 * runs into the streamable-request timeout. Already-queued frames keep their
+	 * publication order, and shutdown stays independent of the backlog: {@link #close()}
+	 * clears the queue without waiting for it to drain. Sized to one replay window: a
+	 * backlog beyond {@link #REPLAY_BUFFER_LIMIT} frames can never be replayed to a late
+	 * awaiter once appended, so holding more buys nothing.
+	 */
+	public static final int PENDING_DELIVERY_LIMIT = REPLAY_BUFFER_LIMIT;
+
 	/** Web-app session identifier. Random UUID by default. */
 	private final String sessionId;
 
@@ -277,10 +292,11 @@ public final class ProxySession {
 	 * the {@code targetToBrowser} sink, in publication order. Deliveries are handed off
 	 * to this queue under {@link #answerFrameLock} and drained by a single thread, which
 	 * keeps the sink's delivery callbacks (on WebMVC the SSE subscriber's synchronous
-	 * {@code SseEmitter.send}, on WebFlux the stream writer) outside the lock. A backlog
-	 * only forms while a delivery callback is stalled, which already means a dying
-	 * session: the reaper or {@link #close()} ends it and clears the queue, so no
-	 * explicit bound is needed.
+	 * {@code SseEmitter.send}, on WebFlux the stream writer) outside the lock. The queue
+	 * is bounded by {@link #PENDING_DELIVERY_LIMIT}: a backlog forms while a delivery
+	 * callback stalls, and frames arriving beyond the bound are terminally rejected
+	 * instead of retained. {@link #close()} clears whatever is queued so shutdown never
+	 * waits for a stalled delivery.
 	 */
 	private final ArrayDeque<JsonNode> pendingAnswerFrameDeliveries = new ArrayDeque<>();
 
@@ -516,13 +532,24 @@ public final class ProxySession {
 	 * duplication).
 	 * @param frame the JSON-RPC frame received from the upstream (never {@code null})
 	 * @return {@code true} when the frame was accepted; {@code false} on a terminal
-	 * (non-concurrency) emit failure such as a cancelled or completed sink. When a
-	 * concurrent drainer delivers the frame, the caller reports {@code true} once the
-	 * frame was accepted for delivery in publication order; a later terminal failure is
-	 * rolled back from the ledger and logged by the drainer.
+	 * (non-concurrency) emit failure such as a cancelled or completed sink, or when the
+	 * pending-delivery backlog is already at {@link #PENDING_DELIVERY_LIMIT} (overflow
+	 * drops the frame instead of retaining it). When a concurrent drainer delivers the
+	 * frame, the caller reports {@code true} once the frame was accepted for delivery in
+	 * publication order; a later terminal failure is rolled back from the ledger and
+	 * logged by the drainer.
 	 */
 	public boolean emitFromTarget(final JsonNode frame) {
 		synchronized (this.answerFrameLock) {
+			if (this.pendingAnswerFrameDeliveries.size() >= PENDING_DELIVERY_LIMIT) {
+				// Terminal overflow: the delivery backlog is at its bound, which only
+				// happens while a delivery callback stalls. The frame is dropped with
+				// the same terminal semantics as an emission into a cancelled or
+				// completed sink; already-queued frames keep their order.
+				LOG.debug("proxy[{}] target frame rejected: pending delivery backlog at bound {}", this.sessionId,
+						PENDING_DELIVERY_LIMIT);
+				return false;
+			}
 			// The queue fixes publication order: the drainer appends to the sink strictly
 			// in this order, so sink-append order equals the ledger index order that the
 			// replay-window bookkeeping relies on.
@@ -542,6 +569,21 @@ public final class ProxySession {
 	 * without holding {@link #answerFrameLock}, and keeps the replay ledger consistent
 	 * with what the sink actually contains. Runs on the single drainer thread claimed by
 	 * {@link #emitFromTarget(JsonNode)}.
+	 * <p>
+	 * Ownership handoff is atomic: the empty-queue observation and the release of the
+	 * drainer flag happen in one critical section, so a producer accepted in between
+	 * either extends the current drain (its frame is polled before the empty check) or
+	 * sees no drainer and claims the queue itself. An accepted frame can never strand
+	 * between the check and the release. A delivery that throws (a subscriber
+	 * implementation that lets the browser write fail out of {@code onNext}) does not end
+	 * the drain: the failure is logged, the ledger entry stays (the frame may already be
+	 * inside the replay buffer, and rolling it back could let a still replayable frame be
+	 * offered twice), and the remaining accepted frames are still delivered. Only a fatal
+	 * exit (an {@link Error} from the callback or the bookkeeping) leaves the loop, and
+	 * its {@code finally} releases the flag and drops whatever stayed queued so nothing
+	 * strands behind a dead drainer; queued frames hold no ledger entries yet
+	 * (publication happens at poll time), so clearing them matches the ledger with the
+	 * sink.
 	 * @param ownFrame the frame of the calling emitter whose acceptance is reported
 	 * @return whether {@code ownFrame} was accepted; {@code true} when close() dropped it
 	 * from the queue before delivery
@@ -554,6 +596,13 @@ public final class ProxySession {
 				synchronized (this.answerFrameLock) {
 					pending = this.pendingAnswerFrameDeliveries.pollFirst();
 					if (pending == null) {
+						// Empty observation and ownership release are ONE critical
+						// section:
+						// any frame accepted after this point sees the flag false and
+						// claims the drain itself, so no accepted frame can strand
+						// between
+						// the check and the release.
+						this.answerFrameDeliveryInProgress = false;
 						return ownFrameAccepted;
 					}
 					// Publish BEFORE delivering: once appended, the frame is visible to
@@ -562,36 +611,59 @@ public final class ProxySession {
 					this.publishedAnswerFrameCount++;
 					this.publishedAnswerFrames.put(pending, this.publishedAnswerFrameCount);
 				}
-				// Deliver OUTSIDE the lock: the subscriber's onNext is a synchronous
-				// write to the browser and must never run while the ledger lock is held.
-				final Sinks.EmitResult result = tryEmitAnswerFrame(pending);
-				final boolean accepted = result.isSuccess();
-				synchronized (this.answerFrameLock) {
-					if (accepted) {
-						// The frame is inside the sink's replay buffer now; sweep the
-						// consumed markers whose frames just left the window.
+				try {
+					// Deliver OUTSIDE the lock: the subscriber's onNext is a synchronous
+					// write to the browser and must never run while the ledger lock is
+					// held.
+					final Sinks.EmitResult result = tryEmitAnswerFrame(pending);
+					final boolean accepted = result.isSuccess();
+					synchronized (this.answerFrameLock) {
+						if (accepted) {
+							// The frame is inside the sink's replay buffer now; sweep the
+							// consumed markers whose frames just left the window.
+							evictAnswerFramesOutOfReplayWindow();
+						}
+						else {
+							// Terminal rejection (cancelled or completed sink): undo the
+							// publication so the ledger matches the frames actually
+							// inside
+							// the sink, then sweep against the corrected boundary.
+							this.publishedAnswerFrames.remove(pending);
+							this.publishedAnswerFrameCount--;
+							evictAnswerFramesOutOfReplayWindow();
+							LOG.debug("proxy[{}] target frame rejected: {}", this.sessionId, result.name());
+						}
+						if (pending == ownFrame) {
+							ownFrameAccepted = accepted;
+						}
+					}
+				}
+				catch (final RuntimeException ex) {
+					// The delivery callback threw mid-write. The frame may already be
+					// inside the sink's replay buffer, so its ledger entry stays (undoing
+					// it could let a still replayable frame be offered twice); keep
+					// draining: frames accepted before this one are still delivered, and
+					// the atomic empty check releases ownership only when the queue is
+					// really empty.
+					synchronized (this.answerFrameLock) {
 						evictAnswerFramesOutOfReplayWindow();
 					}
-					else {
-						// Terminal rejection (cancelled or completed sink): undo the
-						// publication so the ledger matches the frames actually inside
-						// the sink, then sweep against the corrected boundary.
-						this.publishedAnswerFrames.remove(pending);
-						this.publishedAnswerFrameCount--;
-						evictAnswerFramesOutOfReplayWindow();
-						LOG.debug("proxy[{}] target frame rejected: {}", this.sessionId, result.name());
-					}
-					if (pending == ownFrame) {
-						ownFrameAccepted = accepted;
-					}
+					LOG.debug("proxy[{}] target frame delivery failed: {}", this.sessionId, ex.toString());
 				}
 			}
 		}
 		finally {
-			// A delivery callback that threw must not wedge future emissions: the flag
-			// is cleared so the next emitFromTarget re-drains whatever stayed queued.
+			// Fatal-exit safety net only (an Error from the delivery callback or the
+			// bookkeeping): release the flag and drop what stayed queued so already
+			// accepted frames never strand behind a dead drainer. The ordinary path
+			// released the flag inside the loop, so this is a no-op there.
 			synchronized (this.answerFrameLock) {
-				this.answerFrameDeliveryInProgress = false;
+				if (this.answerFrameDeliveryInProgress) {
+					this.answerFrameDeliveryInProgress = false;
+					LOG.debug("proxy[{}] drainer died, dropping {} frames still queued", this.sessionId,
+							this.pendingAnswerFrameDeliveries.size());
+					this.pendingAnswerFrameDeliveries.clear();
+				}
 			}
 		}
 	}
