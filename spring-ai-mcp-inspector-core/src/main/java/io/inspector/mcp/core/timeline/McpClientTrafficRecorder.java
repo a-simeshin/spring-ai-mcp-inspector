@@ -317,11 +317,16 @@ public final class McpClientTrafficRecorder {
 		if (endpoint.target() != null) {
 			payload.put("target", TargetSanitizer.sanitizeTarget(endpoint.target()));
 		}
+		// method and id are bounded like every other classification member (issue
+		// #474): server-initiated frames reach this recorder before SDK validation,
+		// so both members' lengths are controlled by the connected server.
 		if (method != null) {
-			payload.put("method", method);
+			payload.put("method",
+					BoundedCountingWriter.boundedText(method, McpTrafficRecorder.MAX_METADATA_FIELD_BYTES));
 		}
 		if (id != null) {
-			payload.put("id", String.valueOf(id));
+			payload.put("id",
+					BoundedCountingWriter.boundedText(String.valueOf(id), McpTrafficRecorder.MAX_METADATA_FIELD_BYTES));
 		}
 		if (error != null) {
 			payload.put("error", error);
