@@ -310,6 +310,15 @@ public final class McpProxy {
 			if (isRetryableAuthError(err, session)) {
 				return;
 			}
+			// Issue #426: the SDK's typed SSE size-cap error (upstream SSE line/event
+			// above the 16 MiB cap) kills the capped inbound stream but classifies as
+			// UNKNOWN below, so the session keeps relaying - by design. Without this
+			// record the break is silent: surface the typed message on the affected
+			// proxy session's timeline instead.
+			final String capMessage = ProxyConnectFailure.upstreamSseSizeCapMessage(err);
+			if (capMessage != null && this.trafficRecorder != null) {
+				this.trafficRecorder.recordSessionError(session.sessionId(), "sse_size_cap", capMessage);
+			}
 			// D3: a protocol reply from a LIVE server must not tear the session. The
 			// SDK's streamable transport re-surfaces a reconnect-backchannel failure
 			// (e.g. the SSE GET after markInitialized answering "Unrecognized server

@@ -19,6 +19,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.logging.Level;
@@ -31,6 +32,7 @@ import com.codeborne.selenide.Condition;
 import com.codeborne.selenide.Configuration;
 import com.codeborne.selenide.Selenide;
 import com.codeborne.selenide.SelenideElement;
+import com.codeborne.selenide.ex.UIAssertionError;
 import com.codeborne.selenide.WebDriverRunner;
 import io.github.bonigarcia.wdm.WebDriverManager;
 import io.qameta.allure.Description;
@@ -63,12 +65,18 @@ import org.springframework.boot.builder.SpringApplicationBuilder;
 import org.springframework.boot.web.server.context.WebServerApplicationContext;
 import org.springframework.context.ConfigurableApplicationContext;
 
+import io.inspector.mcp.core.timeline.McpTrafficRecorder;
+import io.inspector.mcp.core.timeline.TimelineEvent;
+import io.inspector.mcp.core.timeline.TimelineEventType;
+import io.inspector.mcp.core.timeline.TimelineQuery;
+import io.inspector.mcp.core.timeline.TimelineService;
 import io.inspector.mcp.demo.DemoApplication;
 
 import static com.codeborne.selenide.Condition.attributeMatching;
 import static com.codeborne.selenide.Condition.cssClass;
 import static com.codeborne.selenide.Condition.disabled;
 import static com.codeborne.selenide.Condition.exactText;
+import static com.codeborne.selenide.Condition.selected;
 import static com.codeborne.selenide.Condition.text;
 import static com.codeborne.selenide.Condition.visible;
 import static com.codeborne.selenide.Selectors.byText;
@@ -6393,6 +6401,198 @@ class InspectorUiIT {
 			assertRowsSatisfyLayoutContract(measureTimelineRows());
 			Assertions.assertTrue(ResponsiveTestHelpers.noHorizontalDocumentOverflow(),
 					"document.documentElement must not overflow horizontally at 375px");
+		}
+
+	}
+
+	// =====================================================================
+	// Timeline session error row: the typed upstream SSE size-cap error
+	// surfaces on the affected session's timeline (issue #426)
+	// =====================================================================
+
+	/**
+	 * Live end-to-end coverage for the typed upstream session error row (issue #426, PR
+	 * #469 review follow-up). The proxy records the SDK's typed SSE size-cap
+	 * {@code McpTransportException} as {@code MCP_SESSION_ERROR} on the affected session,
+	 * and the Timeline renders the verbatim message. The fixture is safe by contract: the
+	 * event is injected through the production recording API carrying the verbatim
+	 * mcp-core 2.1.0 message, so no oversized payload is ever sent; the real 16 MiB cap
+	 * stays pinned by {@code UpstreamSseSizeCapTests}.
+	 */
+	@Nested
+	@DisplayName("Timeline session error row (issue #426)")
+	@TestInstance(TestInstance.Lifecycle.PER_CLASS)
+	class TimelineSessionError {
+
+		/**
+		 * The verbatim message mcp-core 2.1.0 puts on the typed SSE size-cap
+		 * {@code McpTransportException} ({@code ResponseBodyHandlers$SseEventParser}
+		 * against the 16 MiB default cap) - the same string the UI renders.
+		 */
+		private static final String CAP_MESSAGE = "Inbound SSE event exceeds the maximum allowed size of 16777216 bytes";
+
+		private String sessionId;
+
+		/**
+		 * Freezes the timeline auto-refresh poll for deterministic row interaction:
+		 * frames arriving between the click dispatch and the React handler shift the rows
+		 * and can deliver the click to a neighbouring row (issue #426 rework).
+		 * Idempotent: the toggle only flips when it is still selected.
+		 */
+		private void disableTimelineAutoRefresh() {
+			final SelenideElement toggle = $("[data-testid=timeline-auto-refresh-toggle]").shouldBe(visible,
+					Duration.ofSeconds(10));
+			if (toggle.isSelected()) {
+				toggle.click();
+				toggle.shouldNotBe(selected, Duration.ofSeconds(5));
+			}
+		}
+
+		/**
+		 * Real tap with a bounded retry: a keep-alive frame merged into the log between
+		 * the hit-test and the dispatch can shift the rows so the tap lands on a
+		 * neighbouring row (observed on this head, issue #426 rework). The row proxy
+		 * re-resolves on every check, so each attempt taps the current node; the
+		 * sse_size_cap discriminator proves the expansion.
+		 */
+		private static void tapRowUntilExpanded(final SelenideElement row) {
+			for (int attempt = 0; attempt < 3; attempt++) {
+				row.click();
+				try {
+					row.shouldHave(text("sse_size_cap"), Duration.ofSeconds(2));
+					return;
+				}
+				catch (final UIAssertionError missedTap) {
+					// retry: the tap may have expanded a neighbouring row when
+					// the log re-sorted mid-click
+				}
+			}
+			row.shouldHave(text("sse_size_cap"), Duration.ofSeconds(2));
+		}
+
+		@BeforeAll
+		void bootConnectAndInjectTypedErrorFixture() {
+			startApp(new Combo("streamable"));
+			openAndConnect();
+			// Real traffic first: the recorder holds this proxy session's id only
+			// after the session has relayed at least one request (the connect
+			// handshake itself).
+			clickTab("tools");
+			SelenideElement listTools = activePanel().$(byText("List Tools"));
+			if (listTools.exists() && listTools.isEnabled()) {
+				listTools.click();
+			}
+			activePanel().$$("[data-testid^=tool-row-]")
+				.shouldHave(CollectionCondition.sizeGreaterThan(0), Duration.ofSeconds(15));
+			final TimelineService timeline = app.getBean(TimelineService.class);
+			this.sessionId = timeline
+				.query(new TimelineQuery(null, null, null, null, List.of(TimelineEventType.MCP_JSONRPC_REQUEST), 50))
+				.stream()
+				.map(TimelineEvent::sessionId)
+				.filter(Objects::nonNull)
+				.findFirst()
+				.orElseThrow(() -> new AssertionError("no recorded request carries the proxy session id"));
+			// The safe typed-error fixture (issue #426 review): the verbatim SDK
+			// message injected through the production recording API, bound to the
+			// affected session. No oversized payload anywhere.
+			app.getBean(McpTrafficRecorder.class).recordSessionError(this.sessionId, "sse_size_cap", CAP_MESSAGE);
+		}
+
+		@AfterAll
+		void shutdown() {
+			stopApp();
+		}
+
+		@Test
+		@Story("Upstream session error rendered on the affected session's timeline")
+		@Severity(SeverityLevel.CRITICAL)
+		@Description("A typed upstream SSE size-cap error recorded on the live proxy session renders in the "
+				+ "Timeline as a red row whose collapsed title carries the verbatim SDK message; clicking the "
+				+ "row expands the payload with the sse_size_cap discriminator, and the session-scoped "
+				+ "recorder query returns exactly that event, proving the message belongs to the affected "
+				+ "session.")
+		void sessionErrorRow_showsTypedMessageForAffectedSession() {
+			clickTab("timeline");
+			// The event is the newest one, so its row sits on top of the log. The
+			// collapsed title carries the full verbatim typed message (the CSS
+			// truncate class clips the glyphs, not the DOM text the assertion reads).
+			final SelenideElement row = $$("[data-testid=timeline-row]")
+				.findBy(text("Upstream error (" + CAP_MESSAGE + ")"))
+				.shouldBe(visible, Duration.ofSeconds(15));
+			// Freeze the poll only after the fixture row is loaded (arriving
+			// frames otherwise shift the rows under the expand click, issue #426
+			// rework). Freezing earlier leaves the list stale: the tab fetches
+			// once on mount and does not refetch on re-activation.
+			disableTimelineAutoRefresh();
+			// The red-family styling contract (distinct from the connect-failure
+			// amber) is pinned by TimelineTab.test.tsx; this E2E anchors on
+			// data-testid only (issue #378 gate) and shows the tint in its captures.
+			// Binding (issue #426 review): the UI log is global, so the message's
+			// membership in the affected session is proven against the recorder:
+			// the session-scoped query returns exactly the injected event.
+			final List<TimelineEvent> sessionErrors = app.getBean(TimelineService.class)
+				.query(new TimelineQuery(null, this.sessionId, null, null, List.of(TimelineEventType.MCP_SESSION_ERROR),
+						10));
+			Assertions.assertEquals(1, sessionErrors.size(), "one session error on the affected session");
+			Assertions.assertEquals(CAP_MESSAGE, sessionErrors.get(0).payload().get("message").asText(),
+					"the recorded message is the verbatim typed SDK message");
+			Selenide.screenshot("timeline-session-error-collapsed");
+			// Real input: clicking the row expands the detail with the payload.
+			tapRowUntilExpanded(row);
+			Selenide.screenshot("timeline-session-error-expanded");
+		}
+
+		@Test
+		@Story("Narrow viewport session error row keeps the size-cap summary visible")
+		@Severity(SeverityLevel.CRITICAL)
+		@Description("At 375x812 the collapsed SESSION ERROR row renders the short SSE size-cap "
+				+ "summary as its own full-width line; the inline full verbatim title has no usable "
+				+ "width at that viewport (issue #426 rework review). A real tap expands the row "
+				+ "with the full wrapped verbatim message, and both states are captured.")
+		void sessionErrorRow_atNarrowViewport_showsSizeCapSummaryCollapsedAndFullMessageExpanded() {
+			ResponsiveTestHelpers.setViewportExactly(375, 812);
+			try {
+				clickTab("timeline");
+				// The row is located by its unique SESSION ERROR type label (the
+				// short summary line only renders while the row is collapsed, so
+				// it cannot serve as the anchor before the collapse step below).
+				final SelenideElement row = $$("[data-testid=timeline-row]").findBy(text("SESSION ERROR"))
+					.shouldBe(visible, Duration.ofSeconds(15));
+				// Freeze the poll only after the fixture row is loaded (arriving
+				// frames otherwise shift the rows under the taps, issue #426
+				// rework). Freezing earlier leaves the list stale: the tab
+				// fetches once on mount and does not refetch on re-activation.
+				disableTimelineAutoRefresh();
+				// Collapse the row if an earlier method of this group left it
+				// expanded (per-group app and shared browser: the expansion is
+				// component state that survives until the tab remounts).
+				if (row.has(text("sse_size_cap"))) {
+					row.click();
+					row.shouldNotHave(text("sse_size_cap"), Duration.ofSeconds(10));
+				}
+				// Collapsed narrow: the short size-limit summary is its own
+				// painted full-width line (the defect this test pins: the row
+				// used to show only the timestamp and the type label).
+				final SelenideElement summary = row.$("[data-testid=timeline-session-error-summary]")
+					.shouldBe(visible, Duration.ofSeconds(10));
+				summary.shouldHave(text("SSE 16 MiB cap hit"));
+				final Object summaryWidth = Selenide.executeJavaScript(
+						"const el = document.querySelector('[data-testid=\\'timeline-session-error-summary\\']');"
+								+ "return el === null ? null : el.getBoundingClientRect().width;");
+				Assertions.assertNotNull(summaryWidth, "the summary line must exist in the DOM");
+				Assertions.assertTrue(((Number) summaryWidth).doubleValue() > 0.5d,
+						"the collapsed size-cap summary must be painted at 375px");
+				Selenide.screenshot("timeline-session-error-narrow-collapsed");
+				// Real input: the tap expands the row with the full wrapped
+				// verbatim message, replacing the summary line.
+				tapRowUntilExpanded(row);
+				row.shouldHave(text(CAP_MESSAGE), Duration.ofSeconds(10));
+				row.shouldNotHave(text("SSE 16 MiB cap hit"));
+				Selenide.screenshot("timeline-session-error-narrow-expanded");
+			}
+			finally {
+				ResponsiveTestHelpers.setViewportExactly(1280, 800);
+			}
 		}
 
 	}

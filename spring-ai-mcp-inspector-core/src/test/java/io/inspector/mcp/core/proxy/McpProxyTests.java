@@ -30,6 +30,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 import java.util.function.Function;
 
 import com.sun.net.httpserver.HttpExchange;
@@ -39,6 +40,7 @@ import io.modelcontextprotocol.client.transport.McpHttpClientTransportAuthorizat
 import io.modelcontextprotocol.spec.McpClientTransport;
 import io.modelcontextprotocol.spec.McpSchema;
 import io.modelcontextprotocol.spec.McpSchema.JSONRPCMessage;
+import io.modelcontextprotocol.spec.McpTransportException;
 import io.qameta.allure.Description;
 import io.qameta.allure.Epic;
 import io.qameta.allure.Feature;
@@ -1148,6 +1150,84 @@ class McpProxyTests {
 				}
 			}
 			assertThat(condition.getAsBoolean()).isTrue();
+		}
+
+	}
+
+	@Nested
+	@DisplayName("start() — upstream transport errors")
+	class UpstreamTransportErrors {
+
+		// Verbatim live fixture from the SDK (mcp-core 2.0.1, pinned by
+		// UpstreamSseSizeCapTests): a safe string, no oversized payload anywhere.
+		private static final String CAP_MESSAGE = "Inbound SSE event exceeds the maximum allowed size of 16777216 bytes";
+
+		@Test
+		@Story("Typed SSE size-cap error surfaces on the timeline")
+		@Severity(SeverityLevel.CRITICAL)
+		@Description("a typed SSE size-cap McpTransportException surfaced by the session transport is recorded "
+				+ "as an MCP_SESSION_ERROR timeline event bound to the proxy session, and the live session is not torn down")
+		void capError_isRecordedOnSessionTimelineWithoutTearingTheSessionDown() {
+			// given
+			final BoundedTimelineService timeline = new BoundedTimelineService(16);
+			final McpTrafficRecorder recorder = new McpTrafficRecorder(timeline);
+			final McpProxy capProxy = new McpProxy(McpProxyTests.this.mapper, recorder);
+			given(McpProxyTests.this.transport.connect(any())).willReturn(Mono.empty());
+			capProxy.start(McpProxyTests.this.session);
+			final ArgumentCaptor<Consumer<Throwable>> handlerCaptor = ArgumentCaptor.forClass(Consumer.class);
+			verify(McpProxyTests.this.transport).setExceptionHandler(handlerCaptor.capture());
+
+			// when: the SDK surfaces the typed cap error through the exception handler
+			handlerCaptor.getValue().accept(new McpTransportException(CAP_MESSAGE));
+
+			// then: the timeline carries the typed error on the affected session
+			final List<TimelineEvent> events = timeline.query(TimelineQuery.all());
+			assertThat(events).hasSize(1);
+			final TimelineEvent event = events.get(0);
+			assertThat(event.type()).isEqualTo(TimelineEventType.MCP_SESSION_ERROR);
+			assertThat(event.sessionId()).isEqualTo("s-1");
+			assertThat(event.payload().get("errorClass").asString()).isEqualTo("sse_size_cap");
+			assertThat(event.payload().get("message").asString()).isEqualTo(CAP_MESSAGE);
+			// the capped stream dies but the request/response POST path stays alive:
+			// the session must NOT be torn down by the recording
+			assertThat(McpProxyTests.this.session.isUpstreamTerminated()).isFalse();
+		}
+
+		@Test
+		@Story("Typed SSE size-cap error surfaces on the timeline")
+		@Severity(SeverityLevel.NORMAL)
+		@Description("a foreign unknown transport error records no session error event")
+		void foreignUnknownError_recordsNoSessionError() {
+			// given
+			final BoundedTimelineService timeline = new BoundedTimelineService(16);
+			final McpTrafficRecorder recorder = new McpTrafficRecorder(timeline);
+			final McpProxy foreignProxy = new McpProxy(McpProxyTests.this.mapper, recorder);
+			given(McpProxyTests.this.transport.connect(any())).willReturn(Mono.empty());
+			foreignProxy.start(McpProxyTests.this.session);
+			final ArgumentCaptor<Consumer<Throwable>> handlerCaptor = ArgumentCaptor.forClass(Consumer.class);
+			verify(McpProxyTests.this.transport).setExceptionHandler(handlerCaptor.capture());
+
+			// when
+			handlerCaptor.getValue().accept(new RuntimeException("boom"));
+
+			// then
+			assertThat(timeline.query(TimelineQuery.all())).isEmpty();
+			assertThat(McpProxyTests.this.session.isUpstreamTerminated()).isFalse();
+		}
+
+		@Test
+		@Story("Typed SSE size-cap error surfaces on the timeline")
+		@Severity(SeverityLevel.MINOR)
+		@Description("the cap error without a configured recorder is a no-op")
+		void capError_withoutRecorder_isNoop() {
+			// given: the default proxy from setUp has no traffic recorder
+			given(McpProxyTests.this.transport.connect(any())).willReturn(Mono.empty());
+			McpProxyTests.this.proxy.start(McpProxyTests.this.session);
+			final ArgumentCaptor<Consumer<Throwable>> handlerCaptor = ArgumentCaptor.forClass(Consumer.class);
+			verify(McpProxyTests.this.transport).setExceptionHandler(handlerCaptor.capture());
+
+			// when + then: must not throw
+			handlerCaptor.getValue().accept(new McpTransportException(CAP_MESSAGE));
 		}
 
 	}

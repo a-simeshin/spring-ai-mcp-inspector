@@ -1,0 +1,28 @@
+spring-ai-mcp-inspector-ui/upstream-client/src/components/TimelineTab.tsx,
+spring-ai-mcp-inspector-ui/upstream-client/src/components/__tests__/TimelineTab.test.tsx
+(issue #426, PR #469 review follow-up): render the proxy's session-scoped upstream
+error events. The local TimelineEventType union gains MCP_SESSION_ERROR (mirrors
+io.inspector.mcp.core.timeline.TimelineEventType.MCP_SESSION_ERROR, recorded by
+McpTrafficRecorder.recordSessionError when the session transport surfaces the SDK's
+typed SSE size-cap McpTransportException), rows are styled in the red family
+(text-red-400 / border-l-red-500 / bg-red-950/30, distinct from connect-failure
+amber), and the collapsed title carries "Upstream error (<verbatim typed SDK
+message>)" with the same title repeated above the raw payload when the row is
+expanded. Narrow (<768px) collapsed viewports render a short size-limit summary
+line (SSE <size> cap hit, parsed from the verbatim message) below the timestamp
+and type cells, because the truncated full title has no usable width at mobile
+widths (issue #426 rework review); the verbatim text stays in the tooltip
+attribute on the desktop title and in the expanded block, which replaces the
+summary line.
+
+Covered by src/components/__tests__/TimelineTab.test.tsx (the MCP_SESSION_ERROR row
+pin: verbatim title, red classes; the narrow summary span with the tooltip kept
+and the full title retained expanded) and live by the demo-webmvc
+InspectorUiIT$TimelineSessionError Selenide IT (real browser: collapsed and
+expanded captures on the wide viewport plus the pinned narrow 375x812 states
+with a real tap; the session-scoped recorder query returns the event, proving
+the message belongs to the affected session; the fixture injects the verbatim
+mcp-core 2.1.0 message through the production recording API, no oversized payload
+is ever sent). The auto-refresh toggle carries a data-testid anchor so the IT
+can freeze the poll while it interacts with the row (arriving frames otherwise
+shift the rows under the click).
