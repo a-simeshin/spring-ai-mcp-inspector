@@ -197,8 +197,9 @@ public class TimelineAutoConfiguration {
 		final LoggerContext context = (LoggerContext) LoggerFactory.getILoggerFactory();
 		final McpInspectorProperties.Timeline timelineConfig = this.properties.getTimeline();
 
-		// Create the delegate appender
-		final TimelineAppender delegate = new TimelineAppender(timelineService);
+		// Create the delegate appender; its message and throwable text use the
+		// same byte budget as the recorder path (issue #472).
+		final TimelineAppender delegate = new TimelineAppender(timelineService, timelineConfig.getMaxBodyBytes());
 		delegate.setContext(context);
 		delegate.setName("timeline");
 		delegate.start();
@@ -230,7 +231,9 @@ public class TimelineAutoConfiguration {
 	@ConditionalOnProperty(prefix = "spring.ai.mcp.inspector.timeline", name = "stdio-capture-enabled",
 			havingValue = "true", matchIfMissing = true)
 	public SystemErrOutSink mcpInspectorSystemErrOutSink(final TimelineService timelineService) {
-		return new SystemErrOutSink(timelineService);
+		// The retained stdio chunk uses the same byte budget as the recorder path
+		// (issue #472).
+		return new SystemErrOutSink(timelineService, this.properties.getTimeline().getMaxBodyBytes());
 	}
 
 }

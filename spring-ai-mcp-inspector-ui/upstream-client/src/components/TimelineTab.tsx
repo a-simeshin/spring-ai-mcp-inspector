@@ -198,6 +198,64 @@ function errorTextOf(payload: Record<string, unknown>): string | null {
   return null;
 }
 
+// [spring-ai-mcp-inspector PATCH] Timeline byte-cap parity (issue #472): the
+// server bounds every stored timeline member, but an APP_LOG row label and the
+// plain JSON view used to render unbounded client-held text verbatim. Clamp
+// rendered strings to the recorder's preview budget (the timeline
+// max-body-bytes default, 64 KiB) on a UTF-8 character boundary, before render
+// and before any clipboard copy, with the same truncation marker the recorder
+// writes into bodyPreview.
+const TIMELINE_RENDER_MAX_BYTES = 65536;
+
+function clampTimelineText(
+  text: string,
+  maxBytes: number = TIMELINE_RENDER_MAX_BYTES,
+): string {
+  let total = 0;
+  let kept = 0;
+  let end = 0;
+  for (let i = 0; i < text.length; ) {
+    const codePoint = text.codePointAt(i) ?? 0;
+    const width =
+      codePoint < 0x80 ? 1 : codePoint < 0x800 ? 2 : codePoint < 0x10000 ? 3 : 4;
+    total += width;
+    if (total <= maxBytes) {
+      kept = total;
+      end = i + (codePoint > 0xffff ? 2 : 1);
+    }
+    i += codePoint > 0xffff ? 2 : 1;
+  }
+  if (end === text.length) {
+    return text;
+  }
+  return `${text.slice(0, end)}…[truncated: prefix ${kept} of ${total} bytes]`;
+}
+
+// [spring-ai-mcp-inspector PATCH] Timeline byte-cap parity (issue #472): the
+// plain JSON view clamps APP_LOG message/throwable members and bare string
+// payloads (a truncated non-object frame degrades to a preview string) before
+// render and before any clipboard copy. Everything else was already capped by
+// the recorder path on the server.
+function timelinePayloadText(payload: Record<string, unknown>): string {
+  const value = payload as unknown;
+  if (typeof value === "string") {
+    return clampTimelineText(value);
+  }
+  const message = payload["message"];
+  const throwable = payload["throwable"];
+  if (typeof message !== "string" && typeof throwable !== "string") {
+    return JSON.stringify(payload, null, 2);
+  }
+  const clamped: Record<string, unknown> = { ...payload };
+  if (typeof message === "string") {
+    clamped["message"] = clampTimelineText(message);
+  }
+  if (typeof throwable === "string") {
+    clamped["throwable"] = clampTimelineText(throwable);
+  }
+  return JSON.stringify(clamped, null, 2);
+}
+
 function ProtocolBadge({ negotiation }: { negotiation: ProtocolNegotiation }) {
   const badge = SEVERITY_BADGE[negotiation.severity] ?? SEVERITY_BADGE.OK;
   const label = badge.text ? `protocol: ${negotiation.negotiated} ${badge.text}` : `protocol: ${negotiation.negotiated}`;
@@ -423,9 +481,11 @@ function TimelineEventRow({
   const bgClass = isError ? ERROR_BG : (EVENT_BG[type] || "bg-gray-950/30");
 
   const typeLabel = (type || "").replace("MCP_", "").replace("_", " ");
+  // [spring-ai-mcp-inspector PATCH] byte-cap parity (#472): the APP_LOG
+  // message is clamped before it reaches the row label (and any copy path).
   const label =
     (typeof payload.method === "string" && payload.method) ||
-    (typeof payload.message === "string" && payload.message) ||
+    (typeof payload.message === "string" && clampTimelineText(payload.message)) ||
     (typeof payload.logLevel === "string" && payload.logLevel) ||
     typeLabel;
 
@@ -556,7 +616,7 @@ function TimelineEventRow({
             <div className="mb-1 whitespace-normal">{sessionErrorTitle}</div>
           )}
           {Object.keys(payload).length > 0 ? (
-            <div className="mb-1">{JSON.stringify(payload, null, 2)}</div>
+            <div className="mb-1">{timelinePayloadText(payload)}</div>
           ) : (
             <div className="opacity-50">no payload</div>
           )}

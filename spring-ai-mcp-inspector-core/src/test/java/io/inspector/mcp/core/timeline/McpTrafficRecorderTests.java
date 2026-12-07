@@ -1801,4 +1801,52 @@ class McpTrafficRecorderTests {
 
 	}
 
+	@Nested
+	@DisplayName("protocol negotiation cap ordering (issue #472)")
+	class ProtocolNegotiationCapOrdering {
+
+		@Test
+		@DisplayName("an oversized initialize response is capped before the deep copy: original bytes are the wire frame")
+		void oversizedInitializeResponseCountsWireFrameBytes() throws Exception {
+			// given: an initialize request with a newer protocol version
+			final ObjectNode reqFrame = McpTrafficRecorderTests.this.mapper.createObjectNode()
+				.put("jsonrpc", "2.0")
+				.put("id", 21)
+				.put("method", "initialize");
+			reqFrame.putObject("params").put("protocolVersion", "2026-07-28");
+			final JSONRPCMessage reqTyped = McpSchema.deserializeJsonRpcMessage(
+					new io.modelcontextprotocol.json.jackson3.JacksonMcpJsonMapper(McpTrafficRecorderTests.this.mapper),
+					reqFrame.toString());
+			final McpTrafficRecorder capped = new McpTrafficRecorder(McpTrafficRecorderTests.this.timelineService,
+					1024);
+			capped.recordOutbound("s-1", reqTyped, reqFrame);
+
+			// when: the server responds with an over-cap result
+			final ObjectNode resFrame = McpTrafficRecorderTests.this.mapper.createObjectNode()
+				.put("jsonrpc", "2.0")
+				.put("id", 21);
+			final ObjectNode result = resFrame.putObject("result");
+			result.put("protocolVersion", "2025-11-25");
+			result.put("filler", "f".repeat(4000));
+			final JSONRPCMessage resTyped = McpSchema.deserializeJsonRpcMessage(
+					new io.modelcontextprotocol.json.jackson3.JacksonMcpJsonMapper(McpTrafficRecorderTests.this.mapper),
+					resFrame.toString());
+			capped.recordInbound("s-1", resTyped, resFrame);
+
+			// then: the event is truncated, carries no enrichment (the over-cap
+			// frame is not enriched, tracked as #470), and the original byte count
+			// is the WIRE frame's, not the enriched text's
+			final List<TimelineEvent> events = McpTrafficRecorderTests.this.timelineService.query(TimelineQuery.all());
+			final TimelineEvent responseEvent = events.stream()
+				.filter((e) -> e.type() == TimelineEventType.MCP_JSONRPC_RESPONSE)
+				.findFirst()
+				.orElseThrow();
+			assertThat(responseEvent.truncated()).isTrue();
+			assertThat(responseEvent.payload().get("_protocolNegotiation")).isNull();
+			assertThat(responseEvent.originalBodyBytes())
+				.isEqualTo(resFrame.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8).length);
+		}
+
+	}
+
 }

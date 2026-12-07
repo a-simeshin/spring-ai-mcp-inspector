@@ -35,6 +35,7 @@ import org.springframework.context.annotation.AnnotationConfigApplicationContext
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -165,6 +166,95 @@ class McpClientTrafficRecorderTests {
 		assertThat(this.timeline.events.get(0).payload().get("direction").asString()).isEqualTo("out");
 		assertThat(this.timeline.events.get(1).payload().get("direction").asString()).isEqualTo("in");
 		assertThat(this.recorder.pendingCorrelations()).isZero();
+	}
+
+	@Test
+	@DisplayName("an oversized error message is bounded like a classification member (issue #472)")
+	void errorResponseMessageIsBounded() {
+		final String huge = "e".repeat(5000);
+		this.recorder.recordClientResponse(ENDPOINT,
+				new JSONRPCResponse("2.0", 4, null, new JSONRPCError(-32603, huge)));
+		assertThat(this.timeline.events).hasSize(1);
+		// Bounded to the classification-member bound (1024 bytes) with the
+		// recorder marker carrying the original size (issue #472).
+		assertThat(this.timeline.events.get(0).payload().get("error").asString())
+			.isEqualTo("e".repeat((int) McpTrafficRecorder.MAX_METADATA_FIELD_BYTES)
+					+ BoundedCountingWriter.truncationMarker(McpTrafficRecorder.MAX_METADATA_FIELD_BYTES, 5000));
+	}
+
+	@Test
+	@DisplayName("an oversized method member is bounded like a classification member (issue #474)")
+	void serverRequestMethodIsBounded() {
+		final String huge = "m".repeat(5000);
+		this.recorder.recordServerRequest(ENDPOINT, new JSONRPCRequest("2.0", huge, 4, null));
+		assertThat(this.timeline.events).hasSize(1);
+		// Bounded to the classification-member bound (1024 bytes) with the
+		// recorder marker carrying the original size (issue #474).
+		assertThat(this.timeline.events.get(0).payload().get("method").asString())
+			.isEqualTo("m".repeat((int) McpTrafficRecorder.MAX_METADATA_FIELD_BYTES)
+					+ BoundedCountingWriter.truncationMarker(McpTrafficRecorder.MAX_METADATA_FIELD_BYTES, 5000));
+	}
+
+	@Test
+	@DisplayName("an oversized id member is bounded like a classification member (issue #474)")
+	void serverRequestIdIsBounded() {
+		final String huge = "7".repeat(5000);
+		this.recorder.recordServerRequest(ENDPOINT, new JSONRPCRequest("2.0", "sampling/createMessage", huge, null));
+		assertThat(this.timeline.events).hasSize(1);
+		assertThat(this.timeline.events.get(0).payload().get("id").asString())
+			.isEqualTo("7".repeat((int) McpTrafficRecorder.MAX_METADATA_FIELD_BYTES)
+					+ BoundedCountingWriter.truncationMarker(McpTrafficRecorder.MAX_METADATA_FIELD_BYTES, 5000));
+	}
+
+	@Test
+	@DisplayName("method and id at the bound are stored verbatim: 1024 bytes stay intact, no marker")
+	void membersAtTheBoundAreStoredVerbatim() {
+		final String method = "m".repeat((int) McpTrafficRecorder.MAX_METADATA_FIELD_BYTES);
+		final String id = "7".repeat((int) McpTrafficRecorder.MAX_METADATA_FIELD_BYTES);
+		this.recorder.recordServerRequest(ENDPOINT, new JSONRPCRequest("2.0", method, id, null));
+		assertThat(this.timeline.events).hasSize(1);
+		assertThat(this.timeline.events.get(0).payload().get("method").asString()).isEqualTo(method)
+			.doesNotContain("truncated");
+		assertThat(this.timeline.events.get(0).payload().get("id").asString()).isEqualTo(id)
+			.doesNotContain("truncated");
+	}
+
+	@Test
+	@DisplayName("method and id one byte over the bound are truncated with the marker")
+	void membersOneByteOverTheBoundAreTruncated() {
+		final String method = "m".repeat((int) McpTrafficRecorder.MAX_METADATA_FIELD_BYTES + 1);
+		final String id = "7".repeat((int) McpTrafficRecorder.MAX_METADATA_FIELD_BYTES + 1);
+		this.recorder.recordServerRequest(ENDPOINT, new JSONRPCRequest("2.0", method, id, null));
+		assertThat(this.timeline.events).hasSize(1);
+		final String expectedMethod = "m".repeat((int) McpTrafficRecorder.MAX_METADATA_FIELD_BYTES)
+				+ BoundedCountingWriter.truncationMarker(McpTrafficRecorder.MAX_METADATA_FIELD_BYTES,
+						McpTrafficRecorder.MAX_METADATA_FIELD_BYTES + 1);
+		final String expectedId = "7".repeat((int) McpTrafficRecorder.MAX_METADATA_FIELD_BYTES)
+				+ BoundedCountingWriter.truncationMarker(McpTrafficRecorder.MAX_METADATA_FIELD_BYTES,
+						McpTrafficRecorder.MAX_METADATA_FIELD_BYTES + 1);
+		assertThat(this.timeline.events.get(0).payload().get("method").asString()).isEqualTo(expectedMethod);
+		assertThat(this.timeline.events.get(0).payload().get("id").asString()).isEqualTo(expectedId);
+	}
+
+	@Test
+	@DisplayName("the stored event keeps truncated members and the marker across storage and serialization")
+	void storedPayloadKeepsTruncatedMembers() {
+		final BoundedTimelineService storage = new BoundedTimelineService();
+		final McpClientTrafficRecorder stored = new McpClientTrafficRecorder(storage);
+		stored.recordServerRequest(ENDPOINT, new JSONRPCRequest("2.0", "m".repeat(5000), "7".repeat(5000), null));
+		final List<TimelineEvent> storedEvents = storage.query(TimelineQuery.all());
+		assertThat(storedEvents).hasSize(1);
+		// Serialize and load the stored artifact back the way the API hands it to
+		// the UI: the truncated members and the marker survive the round trip.
+		final JsonMapper mapper = new JsonMapper();
+		final String json = mapper.writeValueAsString(storedEvents.get(0));
+		final TimelineEvent loaded = mapper.readValue(json, TimelineEvent.class);
+		assertThat(loaded.payload().get("method").asString())
+			.isEqualTo("m".repeat((int) McpTrafficRecorder.MAX_METADATA_FIELD_BYTES)
+					+ BoundedCountingWriter.truncationMarker(McpTrafficRecorder.MAX_METADATA_FIELD_BYTES, 5000));
+		assertThat(loaded.payload().get("id").asString())
+			.isEqualTo("7".repeat((int) McpTrafficRecorder.MAX_METADATA_FIELD_BYTES)
+					+ BoundedCountingWriter.truncationMarker(McpTrafficRecorder.MAX_METADATA_FIELD_BYTES, 5000));
 	}
 
 	@Test
