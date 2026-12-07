@@ -33,6 +33,10 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.function.Function;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import io.modelcontextprotocol.client.transport.HttpRequestSnapshot;
@@ -53,11 +57,13 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.slf4j.LoggerFactory;
 import reactor.core.publisher.Mono;
 import reactor.core.publisher.Sinks;
 import reactor.test.StepVerifier;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import io.inspector.mcp.core.auth.AuthProfileStore;
 import io.inspector.mcp.core.auth.OAuth2ClientCredentialsTokenManager;
@@ -1286,6 +1292,104 @@ class McpProxyTests {
 			try (OutputStream out = exchange.getResponseBody()) {
 				out.write(response);
 			}
+		}
+
+	}
+
+	@Nested
+	@DisplayName("frame log summaries (issue #472)")
+	class FrameLogSummaries {
+
+		private Logger logbackLogger;
+
+		private ListAppender<ILoggingEvent> logCapture;
+
+		private Level originalLevel;
+
+		@BeforeEach
+		void captureProxyLogs() {
+			this.logbackLogger = (Logger) LoggerFactory.getLogger(McpProxy.class);
+			this.logCapture = new ListAppender<>();
+			this.logCapture.start();
+			this.logbackLogger.addAppender(this.logCapture);
+			this.originalLevel = this.logbackLogger.getLevel();
+			this.logbackLogger.setLevel(Level.DEBUG);
+		}
+
+		@AfterEach
+		void releaseProxyLogs() {
+			this.logbackLogger.detachAppender(this.logCapture);
+			this.logbackLogger.setLevel(this.originalLevel);
+		}
+
+		@Test
+		@Story("Proxy logs stay bounded")
+		@Severity(SeverityLevel.NORMAL)
+		@Description("a DEBUG relay line carries a frame summary (kind, method, id, byte size), never the full frame text")
+		void debugRelayLogsCarryFrameSummaryNotFrameText() throws Exception {
+			// given
+			given(McpProxyTests.this.transport.connect(any())).willReturn(Mono.empty());
+			given(McpProxyTests.this.transport.sendMessage(any())).willReturn(Mono.empty());
+			McpProxyTests.this.proxy.start(McpProxyTests.this.session);
+			final ObjectNode frame = McpProxyTests.this.mapper.createObjectNode()
+				.put("jsonrpc", "2.0")
+				.put("id", 7)
+				.put("method", "tools/list");
+			frame.putObject("params").put("filler", "f".repeat(5000));
+			final int frameBytes = frame.toString().getBytes(StandardCharsets.UTF_8).length;
+
+			// when
+			McpProxyTests.this.browserToTarget.tryEmitNext(frame);
+
+			// then: the relay log line quotes the summary, not the frame text
+			awaitLogMessage("forwarding frame (awaiting gate)", 2000);
+			final String logged = firstFormattedMessageContaining("forwarding frame (awaiting gate)");
+			assertThat(logged).contains("request tools/list id=7 (" + frameBytes + " bytes)");
+			assertThat(logged).doesNotContain("f".repeat(64));
+		}
+
+		@Test
+		@Story("Proxy logs stay bounded")
+		@Severity(SeverityLevel.NORMAL)
+		@Description("a failed notification send logs the frame summary at WARN (which passes the default INFO level), never the full frame text")
+		void notificationSendFailureLogsFrameSummaryNotFrameText() throws Exception {
+			// given: every upstream send fails immediately with a non-timeout error
+			given(McpProxyTests.this.transport.connect(any())).willReturn(Mono.empty());
+			given(McpProxyTests.this.transport.sendMessage(any()))
+				.willReturn(Mono.error(new IllegalStateException("boom")));
+			McpProxyTests.this.proxy.start(McpProxyTests.this.session);
+			final ObjectNode frame = McpProxyTests.this.mapper.createObjectNode()
+				.put("jsonrpc", "2.0")
+				.put("method", "notifications/initialized");
+			frame.putObject("params").put("filler", "f".repeat(5000));
+			final int frameBytes = frame.toString().getBytes(StandardCharsets.UTF_8).length;
+
+			// when
+			McpProxyTests.this.browserToTarget.tryEmitNext(frame);
+
+			// then: the WARN carries the summary, not the frame text
+			awaitLogMessage("notification send failed", 2000);
+			final String logged = firstFormattedMessageContaining("notification send failed");
+			assertThat(logged).contains("notification notifications/initialized (" + frameBytes + " bytes)");
+			assertThat(logged).doesNotContain("f".repeat(64));
+		}
+
+		private void awaitLogMessage(final String fragment, final long timeoutMillis) throws InterruptedException {
+			final long deadline = System.currentTimeMillis() + timeoutMillis;
+			while (System.currentTimeMillis() < deadline) {
+				if (firstFormattedMessageContaining(fragment) != null) {
+					return;
+				}
+				Thread.sleep(20);
+			}
+		}
+
+		private String firstFormattedMessageContaining(final String fragment) {
+			return this.logCapture.list.stream()
+				.map(ILoggingEvent::getFormattedMessage)
+				.filter((message) -> message != null && message.contains(fragment))
+				.findFirst()
+				.orElse(null);
 		}
 
 	}

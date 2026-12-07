@@ -223,10 +223,26 @@ public final class McpTrafficRecorder {
 			}
 			final String effectiveCorrelationId = (correlationId != null) ? correlationId
 					: UUID.randomUUID().toString();
-			final JsonNode enrichedFrame = (pending != null && pending.requestedProtocolVersion() != null
-					&& rawFrame instanceof ObjectNode objFrame)
-							? enrichProtocolNegotiation(objFrame, pending.requestedProtocolVersion()) : rawFrame;
-			final StoredFrame stored = storedFrameOf(enrichedFrame);
+			// Cap before copy (issue #472): the wire frame is capped first, so an
+			// oversized initialize response never produces a full in-memory deep
+			// copy of itself, and the event's original byte count is the wire
+			// frame's, not the enriched text's. Enriching an over-cap frame is
+			// skipped (tracked as #470); a frame that fits is enriched afterwards
+			// and re-capped, with the wire byte count pinned as the original.
+			final StoredFrame wireFrame = storedFrameOf(rawFrame);
+			final StoredFrame stored;
+			if (wireFrame.truncated()) {
+				stored = wireFrame;
+			}
+			else if (pending != null && pending.requestedProtocolVersion() != null
+					&& rawFrame instanceof ObjectNode objFrame) {
+				final JsonNode enrichedFrame = enrichProtocolNegotiation(objFrame, pending.requestedProtocolVersion());
+				stored = (enrichedFrame == rawFrame) ? wireFrame
+						: storedFrameOf(enrichedFrame, Long.valueOf(wireFrame.totalBytes()));
+			}
+			else {
+				stored = wireFrame;
+			}
 			final TimelineEvent event = new TimelineEvent(UUID.randomUUID().toString(), effectiveCorrelationId,
 					sessionId, TimelineEventType.MCP_JSONRPC_RESPONSE, Instant.now(), stored.payload(),
 					stored.truncated(), stored.originalBodyBytes());
@@ -458,10 +474,12 @@ public final class McpTrafficRecorder {
 	/**
 	 * Enriches a deep copy of a raw JSON-RPC response frame with a synthetic
 	 * {@code _protocolNegotiation} key when the response carries a negotiated protocol
-	 * version. The enrichment is additive and cannot collide with real JSON-RPC fields
-	 * (which never use the {@code _} prefix). The original frame is never mutated: the
-	 * caller forwards the same {@code ObjectNode} to the browser, and the MCP SDK
-	 * validates responses with a strict schema that rejects unknown fields.
+	 * version. Callers cap the wire frame BEFORE calling this: the deep copy only ever
+	 * exists for a frame that already fits the body cap. The enrichment is additive and
+	 * cannot collide with real JSON-RPC fields (which never use the {@code _} prefix).
+	 * The original frame is never mutated: the caller forwards the same
+	 * {@code ObjectNode} to the browser, and the MCP SDK validates responses with a
+	 * strict schema that rejects unknown fields.
 	 * @param responseFrame the raw response frame (must be an {@code ObjectNode})
 	 * @param requestedVersion the protocol version the client requested
 	 * @return a deep copy enriched when applicable, or the original when enrichment does
@@ -542,25 +560,33 @@ public final class McpTrafficRecorder {
 	 * @return the stored payload state (never {@code null})
 	 */
 	private StoredFrame storedFrameOf(final JsonNode rawFrame) {
+		return storedFrameOf(rawFrame, null);
+	}
+
+	private StoredFrame storedFrameOf(final JsonNode rawFrame, final Long originalBodyBytesOverride) {
 		if (rawFrame == null) {
 			return StoredFrame.NULL_FRAME;
 		}
 		final BoundedCountingWriter body = new BoundedCountingWriter(this.maxBodyBytes);
 		NODE_TEXT_WRITER.writeValue(body, rawFrame);
+		final Long originalBytes = (originalBodyBytesOverride != null) ? originalBodyBytesOverride
+				: Long.valueOf(body.totalBytes());
 		if (!body.isOverBudget()) {
-			return new StoredFrame(rawFrame, false, null);
+			return new StoredFrame(rawFrame, false, null, body.totalBytes());
 		}
-		final String preview = body.keptText() + truncationMarker(body.keptBytes(), body.totalBytes());
+		final String preview = body.keptText()
+				+ BoundedCountingWriter.truncationMarker(body.keptBytes(), body.totalBytes());
 		if (!rawFrame.isObject()) {
 			// No classifiable shape: degrade to the preview text node alone. The
 			// event still carries truncated=true, so consumers can tell that
 			// classification is unavailable rather than absent because the call
 			// succeeded.
-			return new StoredFrame(JsonNodeFactory.instance.stringNode(preview), true, body.totalBytes());
+			return new StoredFrame(JsonNodeFactory.instance.stringNode(preview), true, originalBytes,
+					body.totalBytes());
 		}
 		final ObjectNode stored = classificationOf(rawFrame);
 		stored.put(BODY_PREVIEW_FIELD, preview);
-		return new StoredFrame(stored, true, body.totalBytes());
+		return new StoredFrame(stored, true, originalBytes, body.totalBytes());
 	}
 
 	/**
@@ -683,39 +709,7 @@ public final class McpTrafficRecorder {
 			return value;
 		}
 		return JsonNodeFactory.instance
-			.stringNode(out.keptText() + truncationMarker(out.keptBytes(), out.totalBytes()));
-	}
-
-	/**
-	 * Builds the truncation marker appended to every bounded preview. It quotes the kept
-	 * and the original UTF-8 byte counts of the canonical serialization; both are
-	 * measured by the same conservative width table as the kept prefix itself.
-	 * @param prefixBytes the UTF-8 byte count of the kept prefix
-	 * @param totalBytes the UTF-8 byte count of the original text
-	 * @return the marker (never {@code null})
-	 */
-	private static String truncationMarker(final long prefixBytes, final long totalBytes) {
-		return "…[truncated: prefix " + prefixBytes + " of " + totalBytes + " bytes]";
-	}
-
-	/**
-	 * Returns the number of UTF-8 bytes {@code codePoint} encodes. Surrogate code points
-	 * report their CESU-8 width of {@code 3}, which only ever over-counts malformed input
-	 * and keeps the prefix on the safe side of the cap.
-	 * @param codePoint the code point to measure
-	 * @return {@code 1}, {@code 2}, {@code 3} or {@code 4}
-	 */
-	private static int utf8ByteWidth(final int codePoint) {
-		if (codePoint < 0x80) {
-			return 1;
-		}
-		if (codePoint < 0x800) {
-			return 2;
-		}
-		if (codePoint < 0x10000) {
-			return 3;
-		}
-		return 4;
+			.stringNode(out.keptText() + BoundedCountingWriter.truncationMarker(out.keptBytes(), out.totalBytes()));
 	}
 
 	/**
@@ -756,151 +750,16 @@ public final class McpTrafficRecorder {
 	 * objects
 	 * @param truncated whether {@code payload} is a bounded representation of an
 	 * oversized frame
-	 * @param originalBodyBytes the UTF-8 size of the original frame's canonical
-	 * serialization in bytes, set only when {@code truncated}
+	 * @param originalBodyBytes the UTF-8 size of the original frame in bytes, set only
+	 * when {@code truncated}; for an enriched protocol-negotiation frame this counts the
+	 * wire frame, not the enriched text
+	 * @param totalBytes the UTF-8 size of the frame this state was resolved from (the
+	 * wire frame), kept or not; lets the caller pin the original byte count of a
+	 * subsequently enriched copy
 	 */
-	private record StoredFrame(JsonNode payload, boolean truncated, Long originalBodyBytes) {
+	private record StoredFrame(JsonNode payload, boolean truncated, Long originalBodyBytes, long totalBytes) {
 
-		static final StoredFrame NULL_FRAME = new StoredFrame(null, false, null);
-
-	}
-
-	/**
-	 * Streaming writer that counts the UTF-8 bytes of the text written through it while
-	 * retaining only a character-boundary prefix of at most the configured byte budget:
-	 * counting never materializes the full text or a full byte array. Byte widths follow
-	 * the standard UTF-8 table; an unpaired surrogate counts as its CESU-8 width of
-	 * {@code 3}, which only ever over-counts malformed input (a later encoding replaces
-	 * it with a single byte) and keeps the retained prefix on the safe side of the
-	 * budget.
-	 */
-	private static final class BoundedCountingWriter extends java.io.Writer {
-
-		private final long maxBytes;
-
-		private final StringBuilder kept = new StringBuilder();
-
-		private long keptBytes;
-
-		private long totalBytes;
-
-		private int pendingHighSurrogate = -1;
-
-		BoundedCountingWriter(final long maxBytes) {
-			this.maxBytes = maxBytes;
-		}
-
-		@Override
-		public void write(final int c) {
-			writeChar((char) c);
-		}
-
-		@Override
-		public void write(final char[] cbuf, final int off, final int len) {
-			for (int i = off; i < off + len; i++) {
-				writeChar(cbuf[i]);
-			}
-		}
-
-		@Override
-		public void write(final String str) {
-			final int length = str.length();
-			for (int i = 0; i < length; i++) {
-				writeChar(str.charAt(i));
-			}
-		}
-
-		@Override
-		public void flush() {
-			// In-memory only; nothing to flush.
-		}
-
-		@Override
-		public void close() {
-			// A high surrogate split from its pair by a chunk boundary ends here.
-			if (this.pendingHighSurrogate != -1) {
-				final int high = this.pendingHighSurrogate;
-				this.pendingHighSurrogate = -1;
-				countUnpaired(high);
-			}
-		}
-
-		/**
-		 * Returns whether anything beyond the budget was written, i.e. the text is larger
-		 * than the budget and only a prefix was retained.
-		 * @return {@code true} when the text exceeded the budget
-		 */
-		boolean isOverBudget() {
-			return this.totalBytes > this.maxBytes;
-		}
-
-		/**
-		 * Returns the retained prefix text (never {@code null}).
-		 * @return the characters that fit the budget, whole code points only
-		 */
-		String keptText() {
-			return this.kept.toString();
-		}
-
-		/**
-		 * Returns the UTF-8 byte count of the retained prefix.
-		 * @return the kept byte count
-		 */
-		long keptBytes() {
-			return this.keptBytes;
-		}
-
-		/**
-		 * Returns the UTF-8 byte count of the entire text written, retained or not.
-		 * @return the total byte count
-		 */
-		long totalBytes() {
-			return this.totalBytes;
-		}
-
-		private void writeChar(final char c) {
-			if (this.pendingHighSurrogate != -1) {
-				final int high = this.pendingHighSurrogate;
-				this.pendingHighSurrogate = -1;
-				if (Character.isLowSurrogate(c)) {
-					countCodePoint(Character.toCodePoint((char) high, c));
-					return;
-				}
-				countUnpaired(high);
-			}
-			if (Character.isHighSurrogate(c)) {
-				this.pendingHighSurrogate = c;
-				return;
-			}
-			if (Character.isLowSurrogate(c)) {
-				countUnpaired(c);
-				return;
-			}
-			countCodePoint(c);
-		}
-
-		private void countUnpaired(final int surrogate) {
-			this.totalBytes += 3;
-			keep(surrogate, 3);
-		}
-
-		private void countCodePoint(final int codePoint) {
-			final int width = utf8ByteWidth(codePoint);
-			this.totalBytes += width;
-			keep(codePoint, width);
-		}
-
-		private void keep(final int codePoint, final int width) {
-			// The decision must use the stream position (totalBytes, which counts every
-			// byte written so far), not the kept sum: comparing against the kept sum
-			// would
-			// re-admit later narrow characters after a wide character crossed the budget,
-			// producing a retained text that is no longer a prefix.
-			if (this.totalBytes <= this.maxBytes) {
-				this.kept.appendCodePoint(codePoint);
-				this.keptBytes += width;
-			}
-		}
+		static final StoredFrame NULL_FRAME = new StoredFrame(null, false, null, 0);
 
 	}
 

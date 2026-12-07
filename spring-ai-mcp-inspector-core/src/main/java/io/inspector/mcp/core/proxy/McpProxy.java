@@ -36,6 +36,7 @@ import reactor.core.publisher.Mono;
 import reactor.core.publisher.Sinks;
 import reactor.core.scheduler.Schedulers;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectWriter;
 import tools.jackson.databind.json.JsonMapper;
 
 import io.inspector.mcp.core.auth.AuthProfile;
@@ -44,6 +45,7 @@ import io.inspector.mcp.core.auth.OAuth2AuthCodeTokenExchanger;
 import io.inspector.mcp.core.auth.OAuth2ClientCredentialsTokenManager;
 import io.inspector.mcp.core.auth.OAuth2GrantMode;
 import io.inspector.mcp.core.auth.OAuth2Profile;
+import io.inspector.mcp.core.timeline.BoundedCountingWriter;
 import io.inspector.mcp.core.timeline.McpTrafficRecorder;
 
 /**
@@ -83,6 +85,12 @@ import io.inspector.mcp.core.timeline.McpTrafficRecorder;
 public final class McpProxy {
 
 	private static final Logger LOG = LoggerFactory.getLogger(McpProxy.class);
+
+	/**
+	 * Canonical writer used only to COUNT a logged frame's UTF-8 bytes; the counted text
+	 * is never retained (issue #472).
+	 */
+	private static final ObjectWriter NODE_TEXT_WRITER = JsonMapper.shared().writer();
 
 	/**
 	 * Hard cap on the warm-up wait before the handshake gate opens anyway: a slow
@@ -228,9 +236,15 @@ public final class McpProxy {
 			// Initialize opens the gate when its send completes.
 			if (typed instanceof McpSchema.JSONRPCRequest req && McpSchema.METHOD_INITIALIZE.equals(req.method())) {
 				initializeSeen.set(true);
-				LOG.debug("proxy[{}] forwarding initialize (opens handshake gate): {}", session.sessionId(), typed);
+				if (LOG.isDebugEnabled()) {
+					LOG.debug("proxy[{}] forwarding initialize (opens handshake gate): {}", session.sessionId(),
+							frameSummaryOf(typed, frame));
+				}
 				return sendWithOneRetry(session, typed).timeout(Duration.ofMinutes(1)).doOnSuccess((v) -> {
-					LOG.debug("proxy[{}] initialize completed: {}", session.sessionId(), typed);
+					if (LOG.isDebugEnabled()) {
+						LOG.debug("proxy[{}] initialize completed: {}", session.sessionId(),
+								frameSummaryOf(typed, frame));
+					}
 					warmUpUpstreamConnections(session, handshakeGate);
 				}).onErrorResume((err) -> {
 					handshakeGate.tryEmitError(err);
@@ -252,14 +266,16 @@ public final class McpProxy {
 			// response to a roots/list request triggered by
 			// roots/list_changed).
 			if (typed instanceof McpSchema.JSONRPCNotification) {
-				sendWithOneRetry(session, typed).timeout(Duration.ofMinutes(1))
-					.doOnSuccess((v) -> LOG.debug("proxy[{}] notification completed: {}", session.sessionId(), typed))
-					.onErrorResume((err) -> {
-						LOG.warn("proxy[{}] notification send failed: {}: {}", session.sessionId(), typed,
-								err.toString());
-						return Mono.empty();
-					})
-					.subscribe();
+				sendWithOneRetry(session, typed).timeout(Duration.ofMinutes(1)).doOnSuccess((v) -> {
+					if (LOG.isDebugEnabled()) {
+						LOG.debug("proxy[{}] notification completed: {}", session.sessionId(),
+								frameSummaryOf(typed, frame));
+					}
+				}).onErrorResume((err) -> {
+					LOG.warn("proxy[{}] notification send failed: {}: {}", session.sessionId(),
+							frameSummaryOf(typed, frame), err.toString());
+					return Mono.empty();
+				}).subscribe();
 				return Mono.empty();
 			}
 			// All other frames wait for the handshake gate before sending. If no
@@ -268,24 +284,30 @@ public final class McpProxy {
 			if (!initializeSeen.get()) {
 				handshakeGate.tryEmitEmpty();
 			}
-			LOG.debug("proxy[{}] forwarding frame (awaiting gate): {}", session.sessionId(), typed);
+			if (LOG.isDebugEnabled()) {
+				LOG.debug("proxy[{}] forwarding frame (awaiting gate): {}", session.sessionId(),
+						frameSummaryOf(typed, frame));
+			}
 			return handshakeGate.asMono()
 				.or(session.closeSignal())
-				.then(sendWithOneRetry(session, typed).timeout(Duration.ofMinutes(1))
-					.doOnSuccess((v) -> LOG.debug("proxy[{}] frame completed: {}", session.sessionId(), typed))
-					.onErrorResume((err) -> {
-						if (err instanceof java.util.concurrent.TimeoutException) {
-							LOG.warn("proxy[{}] sendMessage timed out for frame: {}", session.sessionId(), typed);
-							return Mono.empty();
-						}
-						final ProxyConnectFailure failure = ProxyConnectFailure.classify(err);
-						LOG.warn("proxy[{}] browser->target stream error ({}): {}", session.sessionId(),
-								failure.reason().wire(), err.toString());
-						if (failure.reason() != ProxyConnectFailure.Reason.UNKNOWN) {
-							session.failUpstream(err);
-						}
+				.then(sendWithOneRetry(session, typed).timeout(Duration.ofMinutes(1)).doOnSuccess((v) -> {
+					if (LOG.isDebugEnabled()) {
+						LOG.debug("proxy[{}] frame completed: {}", session.sessionId(), frameSummaryOf(typed, frame));
+					}
+				}).onErrorResume((err) -> {
+					if (err instanceof java.util.concurrent.TimeoutException) {
+						LOG.warn("proxy[{}] sendMessage timed out for frame: {}", session.sessionId(),
+								frameSummaryOf(typed, frame));
 						return Mono.empty();
-					}));
+					}
+					final ProxyConnectFailure failure = ProxyConnectFailure.classify(err);
+					LOG.warn("proxy[{}] browser->target stream error ({}): {}", session.sessionId(),
+							failure.reason().wire(), err.toString());
+					if (failure.reason() != ProxyConnectFailure.Reason.UNKNOWN) {
+						session.failUpstream(err);
+					}
+					return Mono.empty();
+				}));
 		}).subscribe();
 
 		// When the session closes, drop its pending request correlations so abandoned
@@ -601,6 +623,37 @@ public final class McpProxy {
 	 * @param typed the typed JSON-RPC message (must not be {@code null})
 	 * @param frame the raw JSON frame (may be {@code null})
 	 */
+	/**
+	 * Compact one-line summary of a proxied frame for the proxy logs (issue #472). The
+	 * full frame text used to reach these log lines; the log file is an unbounded sink
+	 * that the timeline byte budget does not cover, so the frame contributes only its
+	 * kind, method, id and UTF-8 byte size. The summary is built eagerly, so it must
+	 * never throw: a frame that cannot be counted degrades to a size-unavailable summary.
+	 * @param typed the typed frame (kind, method and id are read from it)
+	 * @param rawFrame the raw JSON frame whose UTF-8 size is counted
+	 * @return the summary text
+	 */
+	private static String frameSummaryOf(final JSONRPCMessage typed, final JsonNode rawFrame) {
+		String identity = "message";
+		if (typed instanceof McpSchema.JSONRPCRequest request) {
+			identity = "request " + request.method() + " id=" + request.id();
+		}
+		else if (typed instanceof McpSchema.JSONRPCResponse response) {
+			identity = "response id=" + response.id();
+		}
+		else if (typed instanceof McpSchema.JSONRPCNotification notification) {
+			identity = "notification " + notification.method();
+		}
+		try {
+			final BoundedCountingWriter out = new BoundedCountingWriter(McpTrafficRecorder.DEFAULT_MAX_BODY_BYTES);
+			NODE_TEXT_WRITER.writeValue(out, rawFrame);
+			return identity + " (" + out.totalBytes() + " bytes)";
+		}
+		catch (final Exception ex) {
+			return identity + " (size unavailable)";
+		}
+	}
+
 	private void recordOutbound(final ProxySession session, final JSONRPCMessage typed, final JsonNode frame) {
 		if (this.trafficRecorder != null) {
 			try {

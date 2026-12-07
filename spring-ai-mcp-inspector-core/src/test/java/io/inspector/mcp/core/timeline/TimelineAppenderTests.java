@@ -142,6 +142,45 @@ class TimelineAppenderTests {
 		assertThat(this.timelineService.size()).isZero();
 	}
 
+	@Test
+	void appendBoundsOversizedMessageToConfiguredByteCap() {
+		final TimelineAppender capped = new TimelineAppender(this.timelineService, 64);
+		final String huge = "m".repeat(500);
+		final ILoggingEvent event = createLogEvent("test.Logger", Level.INFO, huge, null, Map.of());
+		capped.append(event);
+		final List<TimelineEvent> events = this.timelineService.query(TimelineQuery.builder().build());
+		assertThat(events).hasSize(1);
+		// The stored message is the character-boundary prefix plus the recorder
+		// marker with the original size (issue #472).
+		assertThat(events.get(0).message())
+			.isEqualTo(huge.substring(0, 64) + BoundedCountingWriter.truncationMarker(64, 500));
+	}
+
+	@Test
+	void appendBoundsThrowableTextToTwiceTheMessageBudget() {
+		final TimelineAppender capped = new TimelineAppender(this.timelineService, 64);
+		final IThrowableProxy throwableProxy = mock(IThrowableProxy.class);
+		given(throwableProxy.getClassName()).willReturn("java.lang.RuntimeException");
+		given(throwableProxy.getMessage()).willReturn("e".repeat(1000));
+		given(throwableProxy.getStackTraceElementProxyArray()).willReturn(new StackTraceElementProxy[0]);
+		given(throwableProxy.getCause()).willReturn(null);
+		final ILoggingEvent event = createLogEvent("test.Logger", Level.ERROR, "with huge throwable", throwableProxy,
+				Map.of());
+		capped.append(event);
+		final List<TimelineEvent> events = this.timelineService.query(TimelineQuery.builder().build());
+		assertThat(events).hasSize(1);
+		// The throwable text budget is twice the message budget (2 * 64 = 128
+		// bytes): the kept prefix keeps the top of the trace, which the leak
+		// detector matches on.
+		// ThrowableProxyUtil.asString terminates the trace text with a newline.
+		final String full = "java.lang.RuntimeException: " + "e".repeat(1000) + "\n";
+		assertThat(full.length()).isEqualTo(1029);
+		assertThat(events.get(0).throwable())
+			.isEqualTo(full.substring(0, 128) + BoundedCountingWriter.truncationMarker(128, full.length()));
+		// The message itself is far under its budget and is stored verbatim.
+		assertThat(events.get(0).message()).isEqualTo("with huge throwable");
+	}
+
 	static ILoggingEvent createLogEvent(final String loggerName, final Level level, final String message,
 			final IThrowableProxy throwableProxy, final Map<String, String> mdc) {
 		final ILoggingEvent event = mock(ILoggingEvent.class);

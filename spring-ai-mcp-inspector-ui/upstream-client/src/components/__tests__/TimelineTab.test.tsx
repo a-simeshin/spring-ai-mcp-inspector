@@ -1016,8 +1016,12 @@ describe("TimelineTab", () => {
     expect(
       screen.queryByTestId("timeline-truncated-body-text"),
     ).not.toBeInTheDocument();
+    // [spring-ai-mcp-inspector PATCH] Byte-cap parity (#472): after the rebase
+    // onto #471 the expanded view renders a string payload through the render
+    // clamp, as the raw text with no JSON.stringify quoting; a short payload
+    // is returned unchanged.
     expect(screen.getByTestId("timeline-row").textContent).toContain(
-      JSON.stringify(LEGACY_TEXT_PAYLOAD, null, 2),
+      LEGACY_TEXT_PAYLOAD,
     );
   });
 
@@ -1769,4 +1773,113 @@ describe("TimelineTab client traffic", () => {
       expect(screen.getAllByTestId("timeline-side-badge")).toHaveLength(1);
     },
   );
+});
+
+
+// [spring-ai-mcp-inspector PATCH] Timeline byte-cap parity (issue #472): the
+// APP_LOG row label and the plain JSON expanded view clamp client-held text to
+// the recorder's preview budget (64 KiB) before render and before any copy
+// path, appending the recorder's truncation marker. These pins keep an
+// oversized stored member (an old server build or a foreign producer) from
+// painting megabytes of text into the DOM.
+describe("TimelineTab render byte clamp", () => {
+  const originalFetch = global.fetch;
+
+  afterEach(() => {
+    global.fetch = originalFetch;
+  });
+
+  const renderTab = () =>
+    render(
+      <Tabs defaultValue="timeline">
+        <TimelineTab />
+      </Tabs>,
+    );
+
+  const HUGE = "x".repeat(200000);
+  const MARKER_200K = "…[truncated: prefix 65536 of 200000 bytes]";
+
+  function appLogEvent(message: unknown, throwable?: unknown): WireEvent {
+    const payload: Record<string, unknown> = { logLevel: "ERROR", message };
+    if (throwable !== undefined) {
+      payload["throwable"] = throwable;
+    }
+    return {
+      id: "evt-clamp",
+      correlationId: null,
+      sessionId: null,
+      type: "APP_LOG",
+      timestamp: "2026-08-30T12:00:00.123Z",
+      payload,
+    };
+  }
+
+  it("clamps an oversized APP_LOG message in the collapsed row label", async () => {
+    mockFetch([appLogEvent(HUGE)]);
+    const { container } = renderTab();
+
+    await waitFor(() =>
+      expect(screen.getByText("1 event")).toBeInTheDocument(),
+    );
+    // The row label carries the bounded prefix plus the recorder marker; the
+    // full 200k-char text is never painted into the DOM.
+    expect(
+      screen.queryByText((content) => content.includes(MARKER_200K)),
+    ).not.toBeNull();
+    expect(container.textContent).toContain(MARKER_200K);
+    expect(container.textContent!.length).toBeLessThan(70000);
+    expect(container.textContent).not.toContain(HUGE);
+  });
+
+  it("clamps APP_LOG message and throwable in the expanded plain JSON view", async () => {
+    const msgMarker = "…[truncated: prefix 65536 of 200004 bytes]";
+    mockFetch([appLogEvent(HUGE + "-msg", HUGE + "-trace")]);
+    const { container } = renderTab();
+
+    await waitFor(() =>
+      expect(screen.getByText("1 event")).toBeInTheDocument(),
+    );
+    fireEvent.click(container.querySelector("div.border-l-2")!);
+
+    await waitFor(() =>
+      expect(container.textContent).toContain('"throwable": "x'),
+    );
+    // Both oversized members render clamped, each with the marker; the message
+    // marker appears twice (the always-visible row label and the expanded
+    // member), the throwable marker only in the expanded block.
+    const text = container.textContent ?? "";
+    expect(text.split(msgMarker).length - 1).toBe(2);
+    expect(
+      text.split("…[truncated: prefix 65536 of 200006 bytes]").length - 1,
+    ).toBe(1);
+    // Three clamped copies render (label + message member + throwable member),
+    // roughly 3 * (65536 + marker) characters; the unclamped text would be
+    // ~600k characters.
+    expect(text.length).toBeLessThan(210000);
+  });
+
+  it("clamps a bare string payload (a truncated non-object frame) in the expanded view", async () => {
+    mockFetch([
+      {
+        id: "evt-str",
+        correlationId: null,
+        sessionId: null,
+        type: "MCP_JSONRPC_RESPONSE",
+        timestamp: "2026-08-30T12:00:02.000Z",
+        payload: HUGE as unknown as Record<string, unknown>,
+      },
+    ]);
+    const { container } = renderTab();
+
+    await waitFor(() =>
+      expect(screen.getByText("1 event")).toBeInTheDocument(),
+    );
+    fireEvent.click(container.querySelector("div.border-l-2")!);
+
+    await waitFor(() =>
+      expect(container.textContent).toContain(MARKER_200K),
+    );
+    expect(container.textContent!.length).toBeLessThan(70000);
+    expect(container.textContent).not.toContain(HUGE);
+  });
 });

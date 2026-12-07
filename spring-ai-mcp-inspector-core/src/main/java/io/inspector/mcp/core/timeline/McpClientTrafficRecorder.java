@@ -262,7 +262,11 @@ public final class McpClientTrafficRecorder {
 	}
 
 	private static String errorMessage(final JSONRPCResponse response) {
-		return (response.error() != null) ? response.error().message() : null;
+		// Bounded like every other classification member (issue #472): a hostile
+		// server can send an arbitrarily large error string and the client capture
+		// used to store it whole.
+		return (response.error() != null) ? BoundedCountingWriter.boundedText(response.error().message(),
+				McpTrafficRecorder.MAX_METADATA_FIELD_BYTES) : null;
 	}
 
 	private static String correlationId(final String clientName, final Object requestId) {
