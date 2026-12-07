@@ -32,6 +32,7 @@ import com.codeborne.selenide.Condition;
 import com.codeborne.selenide.Configuration;
 import com.codeborne.selenide.Selenide;
 import com.codeborne.selenide.SelenideElement;
+import com.codeborne.selenide.ex.UIAssertionError;
 import com.codeborne.selenide.WebDriverRunner;
 import io.github.bonigarcia.wdm.WebDriverManager;
 import io.qameta.allure.Description;
@@ -6447,6 +6448,28 @@ class InspectorUiIT {
 			}
 		}
 
+		/**
+		 * Real tap with a bounded retry: a keep-alive frame merged into the log between
+		 * the hit-test and the dispatch can shift the rows so the tap lands on a
+		 * neighbouring row (observed on this head, issue #426 rework). The row proxy
+		 * re-resolves on every check, so each attempt taps the current node; the
+		 * sse_size_cap discriminator proves the expansion.
+		 */
+		private static void tapRowUntilExpanded(final SelenideElement row) {
+			for (int attempt = 0; attempt < 3; attempt++) {
+				row.click();
+				try {
+					row.shouldHave(text("sse_size_cap"), Duration.ofSeconds(2));
+					return;
+				}
+				catch (final UIAssertionError missedTap) {
+					// retry: the tap may have expanded a neighbouring row when
+					// the log re-sorted mid-click
+				}
+			}
+			row.shouldHave(text("sse_size_cap"), Duration.ofSeconds(2));
+		}
+
 		@BeforeAll
 		void bootConnectAndInjectTypedErrorFixture() {
 			startApp(new Combo("streamable"));
@@ -6490,13 +6513,17 @@ class InspectorUiIT {
 				+ "session.")
 		void sessionErrorRow_showsTypedMessageForAffectedSession() {
 			clickTab("timeline");
-			disableTimelineAutoRefresh();
 			// The event is the newest one, so its row sits on top of the log. The
 			// collapsed title carries the full verbatim typed message (the CSS
 			// truncate class clips the glyphs, not the DOM text the assertion reads).
 			final SelenideElement row = $$("[data-testid=timeline-row]")
 				.findBy(text("Upstream error (" + CAP_MESSAGE + ")"))
 				.shouldBe(visible, Duration.ofSeconds(15));
+			// Freeze the poll only after the fixture row is loaded (arriving
+			// frames otherwise shift the rows under the expand click, issue #426
+			// rework). Freezing earlier leaves the list stale: the tab fetches
+			// once on mount and does not refetch on re-activation.
+			disableTimelineAutoRefresh();
 			// The red-family styling contract (distinct from the connect-failure
 			// amber) is pinned by TimelineTab.test.tsx; this E2E anchors on
 			// data-testid only (issue #378 gate) and shows the tint in its captures.
@@ -6511,8 +6538,7 @@ class InspectorUiIT {
 					"the recorded message is the verbatim typed SDK message");
 			Selenide.screenshot("timeline-session-error-collapsed");
 			// Real input: clicking the row expands the detail with the payload.
-			row.click();
-			row.shouldHave(text("sse_size_cap"), Duration.ofSeconds(10));
+			tapRowUntilExpanded(row);
 			Selenide.screenshot("timeline-session-error-expanded");
 		}
 
@@ -6527,12 +6553,16 @@ class InspectorUiIT {
 			ResponsiveTestHelpers.setViewportExactly(375, 812);
 			try {
 				clickTab("timeline");
-				disableTimelineAutoRefresh();
 				// The row is located by its unique SESSION ERROR type label (the
 				// short summary line only renders while the row is collapsed, so
 				// it cannot serve as the anchor before the collapse step below).
 				final SelenideElement row = $$("[data-testid=timeline-row]").findBy(text("SESSION ERROR"))
 					.shouldBe(visible, Duration.ofSeconds(15));
+				// Freeze the poll only after the fixture row is loaded (arriving
+				// frames otherwise shift the rows under the taps, issue #426
+				// rework). Freezing earlier leaves the list stale: the tab
+				// fetches once on mount and does not refetch on re-activation.
+				disableTimelineAutoRefresh();
 				// Collapse the row if an earlier method of this group left it
 				// expanded (per-group app and shared browser: the expansion is
 				// component state that survives until the tab remounts).
@@ -6555,7 +6585,7 @@ class InspectorUiIT {
 				Selenide.screenshot("timeline-session-error-narrow-collapsed");
 				// Real input: the tap expands the row with the full wrapped
 				// verbatim message, replacing the summary line.
-				row.click();
+				tapRowUntilExpanded(row);
 				row.shouldHave(text(CAP_MESSAGE), Duration.ofSeconds(10));
 				row.shouldNotHave(text("SSE 16 MiB cap hit"));
 				Selenide.screenshot("timeline-session-error-narrow-expanded");
