@@ -13,9 +13,12 @@ prefix length carried by the marker, UTF-8 byte length of the stored
 text as the defensive fallback); the expanded row renders the stored
 prefix as plain text with the marker visible and a copy button that
 copies exactly the stored prefix, never re-parsed or re-serialized as
-JSON; events without the metadata render exactly as before. The prefix
+JSON; the copied state is set only after the clipboard write promise
+resolves, and a rejected write keeps the copy label (a denied
+permission cannot report a successful copy); events without the metadata render exactly as before. The prefix
 text wraps (break-all) inside the height-bounded detail area, so a
 full 64 KiB prefix cannot blow the row layout. Covered by TimelineTab
 tests: badge and tooltip on object and text-node frames, absence on
 legacy and truncated=false events, raw-text viewer without wrapper
-re-serialization, exact-prefix copy.
+re-serialization, exact-prefix copy, copied state gated on the promise
+resolution, no success report on rejection.

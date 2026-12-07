@@ -1055,6 +1055,70 @@ describe("TimelineTab", () => {
       (navigator as unknown as { clipboard?: unknown }).clipboard = undefined;
     }
   });
+
+  it("reports copied only after the clipboard write promise resolves", async () => {
+    let resolveWrite!: () => void;
+    const writeText = jest
+      .fn()
+      .mockImplementation(
+        () =>
+          new Promise<void>((resolve) => {
+            resolveWrite = resolve;
+          }),
+      );
+    (navigator as unknown as { clipboard: { writeText: jest.Mock } }).clipboard = {
+      writeText,
+    };
+    try {
+      mockFetch([TRUNCATED_OBJECT_EVENT]);
+      renderTab();
+
+      await waitFor(() =>
+        expect(screen.getByTestId("timeline-row")).toBeInTheDocument(),
+      );
+      fireEvent.click(screen.getByTestId("timeline-row"));
+      const copy = screen.getByTestId("timeline-truncated-copy");
+      fireEvent.click(copy);
+
+      // navigator.clipboard.writeText returns a promise: before it resolves,
+      // the row must not report a successful copy.
+      expect(copy.textContent).toBe("copy");
+      resolveWrite();
+      await waitFor(() => expect(copy.textContent).toBe("copied"));
+    } finally {
+      (navigator as unknown as { clipboard?: unknown }).clipboard = undefined;
+    }
+  });
+
+  it("does not report a successful copy when the clipboard write is rejected", async () => {
+    const writeText = jest
+      .fn()
+      .mockRejectedValue(new Error("permission denied"));
+    (navigator as unknown as { clipboard: { writeText: jest.Mock } }).clipboard = {
+      writeText,
+    };
+    try {
+      mockFetch([TRUNCATED_OBJECT_EVENT]);
+      renderTab();
+
+      await waitFor(() =>
+        expect(screen.getByTestId("timeline-row")).toBeInTheDocument(),
+      );
+      fireEvent.click(screen.getByTestId("timeline-row"));
+      const copy = screen.getByTestId("timeline-truncated-copy");
+      fireEvent.click(copy);
+
+      // The rejected write takes the catch branch: the button keeps the
+      // copy label instead of reporting success.
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(copy.textContent).toBe("copy");
+    } finally {
+      (navigator as unknown as { clipboard?: unknown }).clipboard = undefined;
+    }
+  });
 });
 
 

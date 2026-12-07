@@ -426,12 +426,13 @@ function TruncatedBodyBlock({
           className="px-1.5 py-0.5 rounded text-[10px] font-mono cursor-pointer bg-gray-700 text-gray-200 hover:bg-gray-600"
           onClick={(e) => {
             e.stopPropagation();
-            try {
-              navigator.clipboard.writeText(text);
-              setCopied(true);
-            } catch {
-              setCopied(false);
-            }
+            // navigator.clipboard.writeText resolves asynchronously: the
+            // copied state is set only after the promise resolves, and a
+            // rejected write (permission denied) must not report success.
+            navigator.clipboard
+              .writeText(text)
+              .then(() => setCopied(true))
+              .catch(() => setCopied(false));
           }}
         >
           {copied ? "copied" : "copy"}
