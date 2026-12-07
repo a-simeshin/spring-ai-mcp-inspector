@@ -6499,6 +6499,47 @@ class InspectorUiIT {
 			Selenide.screenshot("timeline-session-error-expanded");
 		}
 
+		@Test
+		@Story("Narrow viewport session error row keeps the size-cap summary visible")
+		@Severity(SeverityLevel.CRITICAL)
+		@Description("At 375x812 the collapsed SESSION ERROR row renders the short SSE size-cap "
+				+ "summary span; the full verbatim title truncates to nothing at that width (issue "
+				+ "#426 rework review). A real tap expands the row with the full wrapped verbatim "
+				+ "message, and both states are captured.")
+		void sessionErrorRow_atNarrowViewport_showsSizeCapSummaryCollapsedAndFullMessageExpanded() {
+			ResponsiveTestHelpers.setViewportExactly(375, 812);
+			try {
+				clickTab("timeline");
+				final SelenideElement row = $$("[data-testid=timeline-row]").findBy(text("SSE 16 MiB cap hit"))
+					.shouldBe(visible, Duration.ofSeconds(15));
+				// Collapse the row if an earlier method of this group left it
+				// expanded (per-group app and shared browser: the expansion is
+				// component state that survives until the tab remounts).
+				if (row.has(text("sse_size_cap"))) {
+					row.click();
+					row.shouldNotHave(text("sse_size_cap"), Duration.ofSeconds(10));
+				}
+				// The summary is painted, not clipped to a zero-width box (the
+				// narrow-viewport defect this test pins: the collapsed row used
+				// to show only the timestamp and the type label).
+				final Object summaryWidth = Selenide.executeJavaScript(
+						"const el = document.querySelector('[data-testid=\\'timeline-session-error-summary\\']');"
+								+ "return el === null ? null : el.getBoundingClientRect().width;");
+				Assertions.assertNotNull(summaryWidth, "the summary span must exist in the DOM");
+				Assertions.assertTrue(((Number) summaryWidth).doubleValue() > 0.5d,
+						"the collapsed size-cap summary must be painted at 375px");
+				Selenide.screenshot("timeline-session-error-narrow-collapsed");
+				// Real input: the tap expands the row with the full wrapped
+				// verbatim message.
+				row.click();
+				row.shouldHave(text(CAP_MESSAGE), Duration.ofSeconds(10));
+				Selenide.screenshot("timeline-session-error-narrow-expanded");
+			}
+			finally {
+				ResponsiveTestHelpers.setViewportExactly(1280, 800);
+			}
+		}
+
 	}
 
 }
