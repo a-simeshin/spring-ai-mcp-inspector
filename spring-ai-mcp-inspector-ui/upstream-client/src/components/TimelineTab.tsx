@@ -66,6 +66,11 @@ interface TimelineEvent {
   type: TimelineEventType;
   timestamp: string;
   payload: Record<string, unknown> | null;
+  // [spring-ai-mcp-inspector PATCH] Stored-body cap metadata (#326): true on
+  // events whose recorded frame exceeded inspector.timeline.max-body-bytes;
+  // absent or null on legacy and untruncated events.
+  truncated?: boolean | null;
+  originalBodyBytes?: number | null;
 }
 
 // Shape of the _protocolNegotiation enrichment attached by McpTrafficRecorder.
@@ -187,6 +192,45 @@ function errorTextOf(payload: Record<string, unknown>): string | null {
     }
   }
   return null;
+}
+
+// [spring-ai-mcp-inspector PATCH] Stored-body cap (#326): resolve what the
+// recorder kept for a truncated event. The preview text is the bodyPreview
+// member on object frames, or the whole (string) payload for frames that
+// were not JSON objects; the recorder-appended marker
+// (…[truncated: prefix X of N bytes]) carries the kept prefix length, with
+// the UTF-8 byte length of the stored text as the defensive fallback.
+const TRUNCATION_MARKER_RE = /…\[truncated: prefix (\d+) of (\d+) bytes\]/;
+
+function truncatedPreviewOf(event: TimelineEvent): {
+  text: string;
+  prefixBytes: number;
+  originalBytes: number | null;
+} | null {
+  if (event.truncated !== true) return null;
+  const raw: unknown = event.payload;
+  let text: string | null = null;
+  if (typeof raw === "string") {
+    text = raw;
+  } else if (
+    raw !== null &&
+    typeof raw === "object" &&
+    typeof (raw as Record<string, unknown>)["bodyPreview"] === "string"
+  ) {
+    text = (raw as Record<string, unknown>)["bodyPreview"] as string;
+  }
+  if (text === null) return null;
+  const marker = TRUNCATION_MARKER_RE.exec(text);
+  const prefixBytes = marker
+    ? Number(marker[1])
+    : new TextEncoder().encode(text).length;
+  const originalBytes =
+    typeof event.originalBodyBytes === "number"
+      ? event.originalBodyBytes
+      : marker
+        ? Number(marker[2])
+        : null;
+  return { text, prefixBytes, originalBytes };
 }
 
 function ProtocolBadge({ negotiation }: { negotiation: ProtocolNegotiation }) {
@@ -313,6 +357,84 @@ function LeakDetailBlock({ leak, onJumpToLog }: { leak: LeakInfo; onJumpToLog: (
   );
 }
 
+// [spring-ai-mcp-inspector PATCH] Truncated-body badge (#326): the chip next
+// to the event type marking a frame whose stored body was capped; the
+// tooltip carries the original byte size and the kept prefix length.
+function TruncatedBadge({
+  prefixBytes,
+  originalBytes,
+}: {
+  prefixBytes: number;
+  originalBytes: number | null;
+}) {
+  const title =
+    originalBytes != null
+      ? `original size: ${originalBytes} bytes, showing first ${prefixBytes}`
+      : `original size: unknown, showing first ${prefixBytes} bytes`;
+  return (
+    <span
+      data-testid="timeline-truncated-badge"
+      className="shrink-0 px-1.5 py-0.5 rounded text-[10px] font-mono bg-orange-800 text-orange-200"
+      title={title}
+    >
+      truncated
+    </span>
+  );
+}
+
+// [spring-ai-mcp-inspector PATCH] Truncated body viewer (#326): the stored
+// body of a capped frame is a bare prefix plus the truncation marker, not
+// valid JSON, so it renders as plain text (never parsed or pretty-printed)
+// with a copy button that copies exactly the stored prefix. The text wraps
+// (break-all) inside the already height-bounded detail area, so a full
+// 64 KiB prefix cannot blow the row layout.
+function TruncatedBodyBlock({
+  text,
+  prefixBytes,
+  originalBytes,
+}: {
+  text: string;
+  prefixBytes: number;
+  originalBytes: number | null;
+}) {
+  const [copied, setCopied] = useState(false);
+  return (
+    <div className="mb-1" data-testid="timeline-truncated-body">
+      <div className="flex items-center gap-2 whitespace-normal">
+        <span className="font-semibold text-orange-300">
+          Truncated body
+          {originalBytes != null
+            ? ` (original ${originalBytes} bytes, showing first ${prefixBytes})`
+            : ` (showing first ${prefixBytes} bytes)`}
+          :
+        </span>
+        <button
+          type="button"
+          data-testid="timeline-truncated-copy"
+          className="px-1.5 py-0.5 rounded text-[10px] font-mono cursor-pointer bg-gray-700 text-gray-200 hover:bg-gray-600"
+          onClick={(e) => {
+            e.stopPropagation();
+            try {
+              navigator.clipboard.writeText(text);
+              setCopied(true);
+            } catch {
+              setCopied(false);
+            }
+          }}
+        >
+          {copied ? "copied" : "copy"}
+        </button>
+      </div>
+      <div
+        data-testid="timeline-truncated-body-text"
+        className="whitespace-pre-wrap break-all border border-gray-700 rounded p-2 bg-gray-950/60 text-gray-300"
+      >
+        {text}
+      </div>
+    </div>
+  );
+}
+
 function TimelineEventRow({
   event,
   onJumpToLog,
@@ -339,6 +461,11 @@ function TimelineEventRow({
   // [spring-ai-mcp-inspector PATCH] Exception-leak annotation on error tool
   // results (#251): parsed defensively, so a malformed node renders as absent.
   const leak = isError ? parseLeakAnnotation(payload) : null;
+
+  // [spring-ai-mcp-inspector PATCH] Stored-body cap (#326): a truncated
+  // frame renders the truncation badge and the raw stored prefix (never
+  // re-parsed as JSON) in the expanded row.
+  const truncatedInfo = truncatedPreviewOf(event);
 
   // [spring-ai-mcp-inspector PATCH] Client-traffic provenance (#120): frames
   // captured from the configured MCP clients carry side=client, the client
@@ -460,6 +587,12 @@ function TimelineEventRow({
           </span>
         )}
         {leak && <LeakBadge leak={leak} onJumpToLog={onJumpToLog} />}
+        {truncatedInfo && (
+          <TruncatedBadge
+            prefixBytes={truncatedInfo.prefixBytes}
+            originalBytes={truncatedInfo.originalBytes}
+          />
+        )}
         {event.correlationId && (
           <span className="opacity-50 ml-auto shrink-0 font-mono text-[10px]">
             {event.correlationId.substring(0, 8)}
@@ -479,7 +612,13 @@ function TimelineEventRow({
               {connectFailedHintText ? `. ${connectFailedHintText}` : ""}
             </div>
           )}
-          {Object.keys(payload).length > 0 ? (
+          {truncatedInfo ? (
+            <TruncatedBodyBlock
+              text={truncatedInfo.text}
+              prefixBytes={truncatedInfo.prefixBytes}
+              originalBytes={truncatedInfo.originalBytes}
+            />
+          ) : Object.keys(payload).length > 0 ? (
             <div className="mb-1">{JSON.stringify(payload, null, 2)}</div>
           ) : (
             <div className="opacity-50">no payload</div>
