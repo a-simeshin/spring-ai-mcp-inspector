@@ -1374,6 +1374,63 @@ class McpProxyTests {
 			assertThat(logged).doesNotContain("f".repeat(64));
 		}
 
+		@Test
+		@Story("Proxy logs stay bounded")
+		@Severity(SeverityLevel.NORMAL)
+		@Description("a DEBUG relay line caps oversized identity members (method, string id) at the recorder metadata bound; the truncation marker preserves the original size")
+		void oversizedRequestMethodAndIdAreCappedInRelayLogLine() throws Exception {
+			// given
+			given(McpProxyTests.this.transport.connect(any())).willReturn(Mono.empty());
+			given(McpProxyTests.this.transport.sendMessage(any())).willReturn(Mono.empty());
+			McpProxyTests.this.proxy.start(McpProxyTests.this.session);
+			final String oversizedMethod = "tools/call/" + "m".repeat(70000);
+			final String oversizedId = "i".repeat(70000);
+			final ObjectNode frame = McpProxyTests.this.mapper.createObjectNode()
+				.put("jsonrpc", "2.0")
+				.put("id", oversizedId)
+				.put("method", oversizedMethod);
+			final int identityBytes = ("request " + oversizedMethod + " id=" + oversizedId)
+				.getBytes(StandardCharsets.UTF_8).length;
+
+			// when
+			McpProxyTests.this.browserToTarget.tryEmitNext(frame);
+
+			// then: the relay line stays bounded and the marker quotes the original size
+			awaitLogMessage("forwarding frame (awaiting gate)", 2000);
+			final String logged = firstFormattedMessageContaining("forwarding frame (awaiting gate)");
+			assertThat(logged.length()).isLessThan(2000);
+			assertThat(logged).contains("[truncated: prefix 1024 of " + identityBytes + " bytes]");
+			assertThat(logged).doesNotContain(oversizedMethod);
+			assertThat(logged).doesNotContain(oversizedId);
+		}
+
+		@Test
+		@Story("Proxy logs stay bounded")
+		@Severity(SeverityLevel.NORMAL)
+		@Description("a failed notification send caps an oversized method in the WARN line (default INFO level) at the recorder metadata bound; the truncation marker preserves the original size")
+		void oversizedNotificationMethodIsCappedInFailedSendWarnLine() throws Exception {
+			// given: every upstream send fails immediately with a non-timeout error
+			given(McpProxyTests.this.transport.connect(any())).willReturn(Mono.empty());
+			given(McpProxyTests.this.transport.sendMessage(any()))
+				.willReturn(Mono.error(new IllegalStateException("boom")));
+			McpProxyTests.this.proxy.start(McpProxyTests.this.session);
+			final String oversizedMethod = "notifications/oversized-" + "n".repeat(70000);
+			final ObjectNode frame = McpProxyTests.this.mapper.createObjectNode()
+				.put("jsonrpc", "2.0")
+				.put("method", oversizedMethod);
+			final int identityBytes = ("notification " + oversizedMethod).getBytes(StandardCharsets.UTF_8).length;
+
+			// when
+			McpProxyTests.this.browserToTarget.tryEmitNext(frame);
+
+			// then: the WARN line stays bounded and the marker quotes the original size
+			awaitLogMessage("notification send failed", 2000);
+			final String logged = firstFormattedMessageContaining("notification send failed");
+			assertThat(logged.length()).isLessThan(2000);
+			assertThat(logged).contains("[truncated: prefix 1024 of " + identityBytes + " bytes]");
+			assertThat(logged).doesNotContain(oversizedMethod);
+		}
+
 		private void awaitLogMessage(final String fragment, final long timeoutMillis) throws InterruptedException {
 			final long deadline = System.currentTimeMillis() + timeoutMillis;
 			while (System.currentTimeMillis() < deadline) {

@@ -617,18 +617,13 @@ public final class McpProxy {
 	}
 
 	/**
-	 * Records an outbound (browser → target) message via the traffic recorder, if
-	 * configured.
-	 * @param session the proxy session (must not be {@code null})
-	 * @param typed the typed JSON-RPC message (must not be {@code null})
-	 * @param frame the raw JSON frame (may be {@code null})
-	 */
-	/**
 	 * Compact one-line summary of a proxied frame for the proxy logs (issue #472). The
 	 * full frame text used to reach these log lines; the log file is an unbounded sink
 	 * that the timeline byte budget does not cover, so the frame contributes only its
 	 * kind, method, id and UTF-8 byte size. The summary is built eagerly, so it must
 	 * never throw: a frame that cannot be counted degrades to a size-unavailable summary.
+	 * The identity members are bounded to the recorder metadata cap; the truncation
+	 * marker preserves the original size.
 	 * @param typed the typed frame (kind, method and id are read from it)
 	 * @param rawFrame the raw JSON frame whose UTF-8 size is counted
 	 * @return the summary text
@@ -644,6 +639,7 @@ public final class McpProxy {
 		else if (typed instanceof McpSchema.JSONRPCNotification notification) {
 			identity = "notification " + notification.method();
 		}
+		identity = BoundedCountingWriter.boundedText(identity, McpTrafficRecorder.MAX_METADATA_FIELD_BYTES);
 		try {
 			final BoundedCountingWriter out = new BoundedCountingWriter(McpTrafficRecorder.DEFAULT_MAX_BODY_BYTES);
 			NODE_TEXT_WRITER.writeValue(out, rawFrame);
@@ -654,6 +650,13 @@ public final class McpProxy {
 		}
 	}
 
+	/**
+	 * Records an outbound (browser → target) message via the traffic recorder, if
+	 * configured.
+	 * @param session the proxy session (must not be {@code null})
+	 * @param typed the typed JSON-RPC message (must not be {@code null})
+	 * @param frame the raw JSON frame (may be {@code null})
+	 */
 	private void recordOutbound(final ProxySession session, final JSONRPCMessage typed, final JsonNode frame) {
 		if (this.trafficRecorder != null) {
 			try {
