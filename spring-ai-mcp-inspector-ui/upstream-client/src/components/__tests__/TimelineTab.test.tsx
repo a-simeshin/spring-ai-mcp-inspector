@@ -1119,6 +1119,37 @@ describe("TimelineTab", () => {
       (navigator as unknown as { clipboard?: unknown }).clipboard = undefined;
     }
   });
+
+  // [spring-ai-mcp-inspector PATCH] Narrow-viewport pin (#326): below the md
+  // breakpoint the collapsed row renders the truncation chip as its own
+  // full-width line (the inline flex child crops entirely at 375px next to
+  // the fixed timestamp and type cells); expanding replaces the chip with
+  // the stored-body block, which carries the same sizes in its heading.
+  // jsdom applies no media queries, so both chips are in the DOM here; the
+  // painted-at-375px proof is the live stand capture.
+  it("renders the truncation chip on its own narrow line while collapsed and drops it when expanded", async () => {
+    mockFetch([TRUNCATED_OBJECT_EVENT]);
+    renderTab();
+
+    await waitFor(() =>
+      expect(screen.getByTestId("timeline-row")).toBeInTheDocument(),
+    );
+    const narrow = screen.getByTestId("timeline-truncated-badge-narrow");
+    expect(narrow).toHaveTextContent("truncated");
+    expect(narrow).toHaveAttribute(
+      "title",
+      `original size: ${TRUNCATED_ORIGINAL_BYTES} bytes, showing first ${TRUNCATED_OBJECT_PREFIX.length}`,
+    );
+
+    fireEvent.click(screen.getByTestId("timeline-row"));
+    await waitFor(() =>
+      expect(screen.getByTestId("timeline-truncated-body")).toBeInTheDocument(),
+    );
+    expect(screen.queryByTestId("timeline-truncated-badge-narrow")).toBeNull();
+    // The desktop chip keeps its test id and stays in the DOM (jsdom renders
+    // both breakpoint variants; media queries only swap visibility).
+    expect(screen.getByTestId("timeline-truncated-badge")).toBeInTheDocument();
+  });
 });
 
 

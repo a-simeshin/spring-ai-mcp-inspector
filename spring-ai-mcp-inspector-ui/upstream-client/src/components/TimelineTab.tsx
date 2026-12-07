@@ -375,9 +375,11 @@ function LeakDetailBlock({ leak, onJumpToLog }: { leak: LeakInfo; onJumpToLog: (
 function TruncatedBadge({
   prefixBytes,
   originalBytes,
+  testId,
 }: {
   prefixBytes: number;
   originalBytes: number | null;
+  testId?: string;
 }) {
   const title =
     originalBytes != null
@@ -385,7 +387,7 @@ function TruncatedBadge({
       : `original size: unknown, showing first ${prefixBytes} bytes`;
   return (
     <span
-      data-testid="timeline-truncated-badge"
+      data-testid={testId ?? "timeline-truncated-badge"}
       className="shrink-0 px-1.5 py-0.5 rounded text-[10px] font-mono bg-orange-800 text-orange-200"
       title={title}
     >
@@ -650,11 +652,18 @@ function TimelineEventRow({
           </span>
         )}
         {leak && <LeakBadge leak={leak} onJumpToLog={onJumpToLog} />}
+        {/* [spring-ai-mcp-inspector PATCH] Truncated-body badge (#326): the
+            inline chip renders from the md breakpoint up; below md the
+            collapsed header has no usable width next to the fixed timestamp
+            and type cells and the chip crops entirely, so it moves to its
+            own line (see the narrow rendering after the header row). */}
         {truncatedInfo && (
-          <TruncatedBadge
-            prefixBytes={truncatedInfo.prefixBytes}
-            originalBytes={truncatedInfo.originalBytes}
-          />
+          <span className="hidden md:inline">
+            <TruncatedBadge
+              prefixBytes={truncatedInfo.prefixBytes}
+              originalBytes={truncatedInfo.originalBytes}
+            />
+          </span>
         )}
         {event.correlationId && (
           <span className="opacity-50 ml-auto shrink-0 font-mono text-[10px]">
@@ -674,6 +683,20 @@ function TimelineEventRow({
           className="md:hidden mt-1 text-[11px] font-mono opacity-90 break-words"
         >
           {sessionErrorSummary}
+        </div>
+      )}
+      {/* [spring-ai-mcp-inspector PATCH] Truncation badge on narrow viewports
+          (#326): below the md breakpoint the collapsed row renders the chip
+          as its own full-width line, mirroring the session-error summary
+          treatment; the expanded row replaces it with the stored-body block,
+          which carries the same sizes in its heading. */}
+      {truncatedInfo && !expanded && (
+        <div className="md:hidden mt-1">
+          <TruncatedBadge
+            prefixBytes={truncatedInfo.prefixBytes}
+            originalBytes={truncatedInfo.originalBytes}
+            testId="timeline-truncated-badge-narrow"
+          />
         </div>
       )}
       {expanded ? (
