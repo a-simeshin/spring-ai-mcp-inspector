@@ -75,6 +75,7 @@ import static com.codeborne.selenide.Condition.attributeMatching;
 import static com.codeborne.selenide.Condition.cssClass;
 import static com.codeborne.selenide.Condition.disabled;
 import static com.codeborne.selenide.Condition.exactText;
+import static com.codeborne.selenide.Condition.selected;
 import static com.codeborne.selenide.Condition.text;
 import static com.codeborne.selenide.Condition.visible;
 import static com.codeborne.selenide.Selectors.byText;
@@ -6431,6 +6432,21 @@ class InspectorUiIT {
 
 		private String sessionId;
 
+		/**
+		 * Freezes the timeline auto-refresh poll for deterministic row interaction:
+		 * frames arriving between the click dispatch and the React handler shift the rows
+		 * and can deliver the click to a neighbouring row (issue #426 rework).
+		 * Idempotent: the toggle only flips when it is still selected.
+		 */
+		private void disableTimelineAutoRefresh() {
+			final SelenideElement toggle = $("[data-testid=timeline-auto-refresh-toggle]").shouldBe(visible,
+					Duration.ofSeconds(10));
+			if (toggle.isSelected()) {
+				toggle.click();
+				toggle.shouldNotBe(selected, Duration.ofSeconds(5));
+			}
+		}
+
 		@BeforeAll
 		void bootConnectAndInjectTypedErrorFixture() {
 			startApp(new Combo("streamable"));
@@ -6474,6 +6490,7 @@ class InspectorUiIT {
 				+ "session.")
 		void sessionErrorRow_showsTypedMessageForAffectedSession() {
 			clickTab("timeline");
+			disableTimelineAutoRefresh();
 			// The event is the newest one, so its row sits on top of the log. The
 			// collapsed title carries the full verbatim typed message (the CSS
 			// truncate class clips the glyphs, not the DOM text the assertion reads).
@@ -6510,6 +6527,7 @@ class InspectorUiIT {
 			ResponsiveTestHelpers.setViewportExactly(375, 812);
 			try {
 				clickTab("timeline");
+				disableTimelineAutoRefresh();
 				// The row is located by its unique SESSION ERROR type label (the
 				// short summary line only renders while the row is collapsed, so
 				// it cannot serve as the anchor before the collapse step below).

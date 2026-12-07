@@ -883,8 +883,13 @@ const TimelineTab = ({ sessionId }: { sessionId?: string | null }) => {
               </button>
             )}
             <label className="flex items-center gap-1 text-xs opacity-70 cursor-pointer">
+              {/* [spring-ai-mcp-inspector PATCH] demo E2E anchor (issue #426
+                  rework): the session-error IT freezes the poll before row
+                  interaction, so arriving frames cannot shift the rows under
+                  a click. */}
               <input
                 type="checkbox"
+                data-testid="timeline-auto-refresh-toggle"
                 checked={autoRefresh}
                 onChange={(e) => setAutoRefresh(e.target.checked)}
                 className="w-3 h-3"

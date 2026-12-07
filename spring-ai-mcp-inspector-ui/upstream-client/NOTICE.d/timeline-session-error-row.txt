@@ -23,4 +23,6 @@ expanded captures on the wide viewport plus the pinned narrow 375x812 states
 with a real tap; the session-scoped recorder query returns the event, proving
 the message belongs to the affected session; the fixture injects the verbatim
 mcp-core 2.1.0 message through the production recording API, no oversized payload
-is ever sent).
+is ever sent). The auto-refresh toggle carries a data-testid anchor so the IT
+can freeze the poll while it interacts with the row (arriving frames otherwise
+shift the rows under the click).
