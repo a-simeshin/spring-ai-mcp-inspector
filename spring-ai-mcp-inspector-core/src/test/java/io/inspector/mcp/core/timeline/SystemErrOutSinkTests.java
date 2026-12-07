@@ -163,4 +163,35 @@ class SystemErrOutSinkTests {
 		assertThat(this.captured).isEmpty();
 	}
 
+	@Test
+	void flushesCappedChunksWhenStreamNeverEmitsNewline() {
+		final String huge = "a".repeat(500);
+		try (SystemErrOutSink sink = new SystemErrOutSink(this.timelineService, 64)) {
+			System.out.print(huge);
+		}
+		// The retained buffer never grows past the cap: a newline-less stream
+		// arrives as consecutive bounded chunks, each carrying a continuation
+		// marker (issue #472).
+		final String markedChunk = "a".repeat(64) + "…[truncated: chunk 64 bytes shown; line continues]";
+		assertThat(this.captured).hasSize(7);
+		assertThat(this.captured).allSatisfy((event) -> assertThat(event.message()).isEqualTo(markedChunk));
+	}
+
+	@Test
+	void newlineAfterOverflowCarriesTheOriginalLineSize() {
+		try (SystemErrOutSink sink = new SystemErrOutSink(this.timelineService, 64)) {
+			System.out.print("a".repeat(300));
+			System.out.println();
+		}
+		// Four bounded chunks, then the newline completes the line: the final
+		// chunk carries the recorder marker with the original line size.
+		final String markedChunk = "a".repeat(64) + "…[truncated: chunk 64 bytes shown; line continues]";
+		assertThat(this.captured).hasSize(5);
+		for (int i = 0; i < 4; i++) {
+			assertThat(this.captured.get(i).message()).isEqualTo(markedChunk);
+		}
+		assertThat(this.captured.get(4).message())
+			.isEqualTo("a".repeat(44) + BoundedCountingWriter.truncationMarker(44, 300));
+	}
+
 }

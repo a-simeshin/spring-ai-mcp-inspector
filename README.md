@@ -142,6 +142,14 @@ truncation separately, each capped at 1024 bytes, with the identity members (too
 name, request states) stored as an explicit JSON null beyond that bound so no
 truncation marker can act as an exact identity; values `<= 0` fall back to the
 default with a warning.
+The same budget covers every other timeline write path: forwarded APP_LOG
+messages (the throwable text gets twice this budget), the retained stdio console
+chunk of `System.out`/`System.err` capture (a line longer than the budget arrives
+as consecutive bounded chunks and its completion event carries the original line
+size), the client-capture error member, the byte count of proxy relay log lines
+(the frame text itself is never logged), and the browser-side render of APP_LOG
+rows. An oversized initialize response is capped before any enrichment copy, so
+its `originalBodyBytes` counts the wire frame.
 
 ## Quickstart
 

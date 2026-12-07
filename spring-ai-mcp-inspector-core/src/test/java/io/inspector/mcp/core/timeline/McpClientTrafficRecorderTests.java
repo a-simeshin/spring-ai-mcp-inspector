@@ -168,6 +168,20 @@ class McpClientTrafficRecorderTests {
 	}
 
 	@Test
+	@DisplayName("an oversized error message is bounded like a classification member (issue #472)")
+	void errorResponseMessageIsBounded() {
+		final String huge = "e".repeat(5000);
+		this.recorder.recordClientResponse(ENDPOINT,
+				new JSONRPCResponse("2.0", 4, null, new JSONRPCError(-32603, huge)));
+		assertThat(this.timeline.events).hasSize(1);
+		// Bounded to the classification-member bound (1024 bytes) with the
+		// recorder marker carrying the original size (issue #472).
+		assertThat(this.timeline.events.get(0).payload().get("error").asString())
+			.isEqualTo("e".repeat((int) McpTrafficRecorder.MAX_METADATA_FIELD_BYTES)
+					+ BoundedCountingWriter.truncationMarker(McpTrafficRecorder.MAX_METADATA_FIELD_BYTES, 5000));
+	}
+
+	@Test
 	@DisplayName("an error response carries the error message in the payload")
 	void errorResponseCarriesMessage() {
 		this.recorder.recordClientRequest(ENDPOINT, new JSONRPCRequest("2.0", "tools/call", 3, null));

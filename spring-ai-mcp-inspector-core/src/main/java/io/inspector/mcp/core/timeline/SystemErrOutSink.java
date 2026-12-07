@@ -53,6 +53,14 @@ public final class SystemErrOutSink implements AutoCloseable {
 
 	private final DetachedConsoleStreams detachedStreams;
 
+	/**
+	 * Byte cap for one retained stdio line chunk (issue #472). A child process that
+	 * streams console output without a newline must not grow the retained buffer: the cap
+	 * bounds what CaptureStream holds between emissions, using the same budget family as
+	 * the recorder path ({@code spring.ai.mcp.inspector.timeline.max-body-bytes}).
+	 */
+	private final long maxChunkBytes;
+
 	private volatile boolean closed;
 
 	/**
@@ -69,7 +77,18 @@ public final class SystemErrOutSink implements AutoCloseable {
 	 * @param timelineService the target timeline service
 	 */
 	public SystemErrOutSink(final TimelineService timelineService) {
+		this(timelineService, McpTrafficRecorder.DEFAULT_MAX_BODY_BYTES);
+	}
+
+	/**
+	 * Creates a sink that captures {@code System.out} and {@code System.err}, holding at
+	 * most the given number of UTF-8 bytes per line chunk before emitting.
+	 * @param timelineService the target timeline service
+	 * @param maxChunkBytes maximum retained chunk size in UTF-8 bytes
+	 */
+	public SystemErrOutSink(final TimelineService timelineService, final long maxChunkBytes) {
 		this.timelineService = timelineService;
+		this.maxChunkBytes = maxChunkBytes;
 		this.originalOut = System.out;
 		this.originalErr = System.err;
 		this.detachedStreams = DetachedConsoleStreams.detach();
@@ -106,6 +125,17 @@ public final class SystemErrOutSink implements AutoCloseable {
 
 		private final StringBuilder lineBuffer;
 
+		/**
+		 * UTF-8 bytes retained in {@code lineBuffer} for the current chunk.
+		 */
+		private long chunkBytes;
+
+		/**
+		 * UTF-8 bytes seen for the current line, retained or already emitted as earlier
+		 * chunks.
+		 */
+		private long lineBytes;
+
 		CaptureStream(final PrintStream original, final String loggerName, final String level) {
 			super(new ByteArrayOutputStream(0), true, StandardCharsets.UTF_8);
 			this.original = original;
@@ -118,12 +148,7 @@ public final class SystemErrOutSink implements AutoCloseable {
 		public void write(final int b) {
 			this.original.write(b);
 			synchronized (this.lineBuffer) {
-				if (b == '\n') {
-					flushLine();
-				}
-				else {
-					this.lineBuffer.append((char) b);
-				}
+				appendCappedChar((char) b);
 			}
 		}
 
@@ -131,8 +156,7 @@ public final class SystemErrOutSink implements AutoCloseable {
 		public void write(final byte[] buf, final int off, final int len) {
 			this.original.write(buf, off, len);
 			synchronized (this.lineBuffer) {
-				this.lineBuffer.append(new String(buf, off, len, StandardCharsets.UTF_8));
-				processBuffer();
+				appendCapped(new String(buf, off, len, StandardCharsets.UTF_8));
 			}
 		}
 
@@ -140,28 +164,77 @@ public final class SystemErrOutSink implements AutoCloseable {
 		public void println(final String x) {
 			this.original.println(x);
 			synchronized (this.lineBuffer) {
-				this.lineBuffer.append(x);
-				flushLine();
+				appendCapped(x);
+				appendCappedChar('\n');
 			}
 		}
 
-		private void processBuffer() {
-			String remaining = this.lineBuffer.toString();
-			int idx;
-			while ((idx = remaining.indexOf('\n')) >= 0) {
-				final String line = remaining.substring(0, idx);
-				emitLine(line);
-				remaining = remaining.substring(idx + 1);
+		/**
+		 * Appends text code points into the line buffer, emitting a bounded chunk with a
+		 * continuation marker whenever the retained bytes would pass the sink's cap
+		 * (issue #472): a child process that streams output without a newline grows
+		 * neither the ring nor this buffer.
+		 * @param text the decoded text to append
+		 */
+		private void appendCapped(final String text) {
+			int i = 0;
+			while (i < text.length()) {
+				final int codePoint = text.codePointAt(i);
+				i += Character.charCount(codePoint);
+				if (codePoint == '\n') {
+					completeLine();
+				}
+				else {
+					appendCappedChar(codePoint);
+				}
 			}
-			this.lineBuffer.setLength(0);
-			this.lineBuffer.append(remaining);
 		}
 
-		private void flushLine() {
+		private void appendCappedChar(final int codePoint) {
+			if (codePoint == '\n') {
+				completeLine();
+				return;
+			}
+			final int width = BoundedCountingWriter.utf8ByteWidth(codePoint);
+			if (this.chunkBytes + width > SystemErrOutSink.this.maxChunkBytes) {
+				emitChunk();
+			}
+			this.lineBuffer.appendCodePoint(codePoint);
+			this.chunkBytes += width;
+			this.lineBytes += width;
+		}
+
+		/**
+		 * Emits the retained chunk so the buffer never grows past the cap. The marker
+		 * quotes the chunk's byte count and states that the line continues, so a long
+		 * line reaches the timeline as consecutive bounded chunks.
+		 */
+		private void emitChunk() {
 			if (this.lineBuffer.length() > 0) {
-				emitLine(this.lineBuffer.toString());
+				emitLine(this.lineBuffer.toString() + "…[truncated: chunk " + this.chunkBytes
+						+ " bytes shown; line continues]");
 				this.lineBuffer.setLength(0);
 			}
+			this.chunkBytes = 0;
+		}
+
+		/**
+		 * Emits the line at a newline. When the line overflowed the cap, the final chunk
+		 * carries the recorder's truncation marker with the original line size, so the
+		 * stored event follows the same marker plus original-size convention as every
+		 * other bounded member (issue #472).
+		 */
+		private void completeLine() {
+			if (this.lineBytes > SystemErrOutSink.this.maxChunkBytes) {
+				emitLine(this.lineBuffer.toString()
+						+ BoundedCountingWriter.truncationMarker(this.chunkBytes, this.lineBytes));
+			}
+			else {
+				emitLine(this.lineBuffer.toString());
+			}
+			this.lineBuffer.setLength(0);
+			this.chunkBytes = 0;
+			this.lineBytes = 0;
 		}
 
 		private void emitLine(final String line) {
