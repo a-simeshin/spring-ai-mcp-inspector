@@ -85,6 +85,72 @@ describe("filterEventsByTool", () => {
     expect(filterEventsByTool(events, "echo").map((e) => e.id)).toEqual(["r1"]);
   });
 
+  it("keeps oversized calls whose stored frames carry the capped classification shape", () => {
+    // A frame over the stored-body cap keeps its classification members
+    // (method, params.name) plus a bodyPreview member; the click-through
+    // filter must still see the tool through that shape.
+    const cappedRequestPayload = {
+      jsonrpc: "2.0",
+      id: 1,
+      method: "tools/call",
+      params: { name: "echo" },
+      bodyPreview: '{"jsonrpc":"2.0",…[truncated: prefix 64 of 5000 bytes]}',
+    };
+    const cappedResponsePayload = {
+      jsonrpc: "2.0",
+      id: 1,
+      result: { isError: false },
+      bodyPreview: '{"jsonrpc":"2.0",…[truncated: prefix 64 of 5000 bytes]}',
+    };
+    const events: Event[] = [
+      {
+        id: "r1",
+        correlationId: "c1",
+        type: "MCP_JSONRPC_REQUEST",
+        timestamp: TS,
+        payload: cappedRequestPayload,
+      },
+      {
+        id: "p1",
+        correlationId: "c1",
+        type: "MCP_JSONRPC_RESPONSE",
+        timestamp: TS,
+        payload: cappedResponsePayload,
+      },
+      toolRequest("r2", "c2", "sum"),
+    ];
+    expect(toolNameOfRequest(cappedRequestPayload)).toBe("echo");
+    expect(filterEventsByTool(events, "echo").map((e) => e.id)).toEqual([
+      "r1",
+      "p1",
+    ]);
+  });
+
+  it("does not match stored frames whose tool name is an explicit null", () => {
+    // Beyond the recorder's metadata bound the stored params.name is an
+    // explicit null: the filter must treat it as unavailable (no match for any
+    // real tool, no truncated-text identity), not as a name.
+    const cappedNullNamePayload = {
+      jsonrpc: "2.0",
+      id: 1,
+      method: "tools/call",
+      params: { name: null, requestState: null },
+      bodyPreview: '{"jsonrpc":"2.0",…[truncated: prefix 64 of 5000 bytes]}',
+    };
+    const events: Event[] = [
+      {
+        id: "r0",
+        correlationId: "c0",
+        type: "MCP_JSONRPC_REQUEST",
+        timestamp: TS,
+        payload: cappedNullNamePayload,
+      },
+      toolRequest("r1", "c1", "echo"),
+    ];
+    expect(toolNameOfRequest(cappedNullNamePayload)).toBeNull();
+    expect(filterEventsByTool(events, "echo").map((e) => e.id)).toEqual(["r1"]);
+  });
+
   it("keeps requests without a parseable tool name out of every filter", () => {
     const events: Event[] = [
       {

@@ -4,11 +4,11 @@ import { useKeepAlive } from "@/lib/hooks/useKeepAlive";
 // [spring-ai-mcp-inspector PATCH] SEP-2322 input_required chain threading
 // for the Timeline (#253): client-side grouping of the server-recorded pairs.
 import {
+  isInputRequiredStoredResult,
   threadInputRequiredChains,
   summarizeChain,
   ChainSourceEvent,
 } from "@/lib/timelineChains";
-import { isInputRequiredResult } from "@/lib/inputRequired";
 import {
   LeakInfo,
   LeakMatchType,
@@ -155,8 +155,10 @@ function protocolNegotiationOf(payload: Record<string, unknown>): ProtocolNegoti
 // [spring-ai-mcp-inspector PATCH] SEP-2322: detects an input_required
 // CallToolResult frame (result.resultType === "input_required" with at least
 // one of inputRequests / requestState), reusing the client layer's detector.
+// Stored Timeline frames additionally accept the stored-body cap's null
+// requestState sentinel (#326); the live validator keeps rejecting it.
 function isInputRequiredFrame(payload: Record<string, unknown>): boolean {
-  return isInputRequiredResult(payload["result"]);
+  return isInputRequiredStoredResult(payload["result"]);
 }
 
 // Detects whether a JSON-RPC response payload is a CallToolResult with isError=true.

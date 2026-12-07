@@ -1,0 +1,14 @@
+src/lib/__tests__/timelineChains.test.ts
+src/lib/__tests__/toolHealth.test.ts
+src/lib/__tests__/inputRequired.test.ts
+src/components/__tests__/TimelineTab.test.tsx
+Jest fixtures for the stored shape of frames over the timeline stored-body cap
+(McpTrafficRecorder max-body-bytes, PR #468): capped frames keep the small
+classification members and store identity members (params.name, requestState)
+as explicit null beyond the metadata bound; the chain threading join and the
+click-through tool filter must treat a null identity as unavailable (no join,
+no filter match) and never read bounded display text as an exact key.
+The null requestState sentinel is accepted only by the stored-frame consumers
+(src/lib/timelineChains.ts, src/components/TimelineTab.tsx); the live SEP-2322
+validator (src/lib/inputRequired.ts) keeps rejecting a non-string requestState,
+pinned by the null-state rejection fixtures and the controller test.

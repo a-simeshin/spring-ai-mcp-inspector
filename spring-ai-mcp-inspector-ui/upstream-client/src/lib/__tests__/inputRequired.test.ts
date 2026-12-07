@@ -92,6 +92,18 @@ describe("isInputRequiredResult (result parsing)", () => {
       "non-string requestState",
       { resultType: "input_required", requestState: 7 },
     ],
+    [
+      "null requestState (stored-cap sentinel)",
+      { resultType: "input_required", requestState: null },
+    ],
+    [
+      "null requestState with inputRequests (stored-cap sentinel)",
+      {
+        resultType: "input_required",
+        inputRequests: { r: { method: "roots/list" } },
+        requestState: null,
+      },
+    ],
   ])("rejects %s", (_label, value) => {
     expect(isInputRequiredResult(value)).toBe(false);
   });
@@ -246,6 +258,21 @@ describe("InputRequiredController (multi-round looping)", () => {
     expect(events[0].round).toBe(1);
     expect(events[0].requestState).toBe("state-X");
     expect(controller.getPendingChains()).toHaveLength(1);
+  });
+
+  it("opens no chain for a null-state reply (stored-cap sentinel is not live SEP-2322)", () => {
+    // The recorder stores an over-bound requestState as an explicit null; a
+    // raw reply carrying that shape must stay a final result on the live
+    // validation path, exactly as the unmodified guard decided before.
+    const { controller } = makeController([]);
+    expect(
+      controller.openChain(originalParams, {
+        resultType: "input_required",
+        inputRequests: { "req-1": { method: "elicitation/create" } },
+        requestState: null,
+      }),
+    ).toBeNull();
+    expect(controller.getPendingChains()).toEqual([]);
   });
 
   it("closes the chain with outcome error when the retry throws", async () => {

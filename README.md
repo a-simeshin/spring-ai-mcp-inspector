@@ -133,6 +133,15 @@ No code change is required. Three runtime behaviours are new:
 
 The timeline recorder stays opt-in:
 `spring.ai.mcp.inspector.timeline.enabled` (default `false`).
+Bodies of recorded frames are capped to protect the host heap:
+`spring.ai.mcp.inspector.timeline.max-body-bytes` (default `65536`, i.e. 64 KiB).
+Oversized frames keep a prefix of at most this size plus a `truncated` marker (the
+marker lives outside the cap) and carry the original size; small classification
+members (method, tool name, request states, result flags, error members) survive
+truncation separately, each capped at 1024 bytes, with the identity members (tool
+name, request states) stored as an explicit JSON null beyond that bound so no
+truncation marker can act as an exact identity; values `<= 0` fall back to the
+default with a warning.
 
 ## Quickstart
 

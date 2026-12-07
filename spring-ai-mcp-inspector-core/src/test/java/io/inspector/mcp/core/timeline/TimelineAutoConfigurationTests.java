@@ -16,18 +16,22 @@
 
 package io.inspector.mcp.core.timeline;
 
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 
 import ch.qos.logback.classic.Level;
 import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
+import io.modelcontextprotocol.spec.McpSchema;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.slf4j.LoggerFactory;
 import org.springframework.boot.autoconfigure.AutoConfigurations;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -52,6 +56,38 @@ class TimelineAutoConfigurationTests {
 					assertThat(context).hasSingleBean(TimelineService.class);
 					assertThat(context).hasSingleBean(McpTrafficRecorder.class);
 					assertThat(context.getBean(McpTrafficRecorder.class)).isNotNull();
+				});
+		}
+
+		@Test
+		@DisplayName("wires the configured max-body-bytes cap into the recorder")
+		void wiresMaxBodyBytesCapIntoRecorder() {
+			final JsonMapper mapper = new JsonMapper();
+			TimelineAutoConfigurationTests.this.runner
+				.withPropertyValues("spring.ai.mcp.inspector.timeline.enabled=true",
+						"spring.ai.mcp.inspector.timeline.logs-enabled=false",
+						"spring.ai.mcp.inspector.timeline.stdio-capture-enabled=false",
+						"spring.ai.mcp.inspector.timeline.max-body-bytes=2048")
+				.run((context) -> {
+					final McpTrafficRecorder recorder = context.getBean(McpTrafficRecorder.class);
+					final TimelineService store = context.getBean(TimelineService.class);
+					final ObjectNode rawFrame = mapper.createObjectNode()
+						.put("jsonrpc", "2.0")
+						.put("id", 1)
+						.put("method", "tools/call");
+					rawFrame.putObject("params").put("name", "weather").put("data", "x".repeat(4096));
+					final int frameBytes = rawFrame.toString().getBytes(StandardCharsets.UTF_8).length;
+					recorder.recordOutbound("s-1", new McpSchema.JSONRPCRequest("2.0", "tools/call", 1, null),
+							rawFrame);
+
+					final List<TimelineEvent> events = store.query(TimelineQuery.all());
+					assertThat(events).hasSize(1);
+					final TimelineEvent event = events.get(0);
+					assertThat(event.truncated()).isTrue();
+					assertThat(event.originalBodyBytes()).isEqualTo(frameBytes);
+					assertThat(event.payload().get(McpTrafficRecorder.BODY_PREVIEW_FIELD).asText())
+						.endsWith("…[truncated: prefix 2048 of " + frameBytes + " bytes]");
+					assertThat(event.payload().get("method").asText()).isEqualTo("tools/call");
 				});
 		}
 

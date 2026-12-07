@@ -20,6 +20,7 @@ import java.time.Instant;
 import java.util.UUID;
 
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.JsonNodeFactory;
 import tools.jackson.databind.node.ObjectNode;
 
@@ -81,6 +82,34 @@ class TimelineEventTests {
 		final TimelineEvent event = TimelineEvent.createLogEvent(UUID.randomUUID().toString(), "ERROR", "test", "main",
 				"error msg", "java.lang.RuntimeException: test");
 		assertThat(event.throwable()).isEqualTo("java.lang.RuntimeException: test");
+	}
+
+	@Test
+	void legacyJsonWithoutTruncationFieldsDeserializesWithDefaults() {
+		final String json = "{\"id\":\"e-1\",\"correlationId\":\"c-1\",\"sessionId\":\"s-1\","
+				+ "\"type\":\"MCP_JSONRPC_REQUEST\",\"timestamp\":\"2026-01-01T00:00:00Z\","
+				+ "\"payload\":{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}}";
+		final TimelineEvent event = new JsonMapper().readValue(json, TimelineEvent.class);
+		assertThat(event.truncated()).isNull();
+		assertThat(event.originalBodyBytes()).isNull();
+		assertThat(event.type()).isEqualTo(TimelineEventType.MCP_JSONRPC_REQUEST);
+		assertThat(event.sessionId()).isEqualTo("s-1");
+		assertThat(event.payload().isObject()).isTrue();
+	}
+
+	@Test
+	void truncationFieldsRoundTripThroughJson() {
+		final TimelineEvent event = new TimelineEvent("e-1", "c-1", "s-1", TimelineEventType.MCP_JSONRPC_RESPONSE,
+				Instant.parse("2026-01-01T00:00:00Z"),
+				JsonNodeFactory.instance.stringNode("{\"jsonr\u2026[truncated: prefix 6 of 20 bytes]}"), true, 20L);
+		final JsonMapper mapper = new JsonMapper();
+		final String json = mapper.writeValueAsString(event);
+		assertThat(json).contains("\"truncated\":true").contains("\"originalBodyBytes\":20");
+		final TimelineEvent back = mapper.readValue(json, TimelineEvent.class);
+		assertThat(back.truncated()).isTrue();
+		assertThat(back.originalBodyBytes()).isEqualTo(20L);
+		assertThat(back.payload().isTextual()).isTrue();
+		assertThat(back.payload().asText()).startsWith("{\"jsonr");
 	}
 
 }

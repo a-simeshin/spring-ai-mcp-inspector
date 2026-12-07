@@ -31,6 +31,8 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.slf4j.MDC;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectWriter;
+import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.JsonNodeFactory;
 import tools.jackson.databind.node.ObjectNode;
@@ -48,7 +50,44 @@ public final class McpTrafficRecorder {
 	/** Maximum number of pending request→response correlations before eviction. */
 	static final int MAX_PENDING_CORRELATIONS = 1000;
 
+	/**
+	 * Default cap on the stored body of one recorded frame, in UTF-8 bytes (the
+	 * {@code spring.ai.mcp.inspector.timeline.max-body-bytes} default).
+	 */
+	public static final long DEFAULT_MAX_BODY_BYTES = 64L * 1024;
+
+	/**
+	 * Per-member bound for classification metadata copied out of an oversized frame
+	 * ({@code method}, tool name, request states, result flags, error members), in UTF-8
+	 * bytes. Each copied member carries its own size bound independently of the body
+	 * preview; larger values are stored as a character-boundary prefix plus the
+	 * truncation marker.
+	 */
+	public static final long MAX_METADATA_FIELD_BYTES = 1024;
+
+	/**
+	 * Payload member holding the bounded preview of an oversized frame's body: the kept
+	 * prefix plus the truncation marker.
+	 */
+	public static final String BODY_PREVIEW_FIELD = "bodyPreview";
+
+	/**
+	 * Serializes nodes exactly like {@link JsonNode#toString()} (the shared mapper's
+	 * compact writer), streamed into a {@link BoundedCountingWriter} so byte counting
+	 * never materializes a payload-sized text or a full UTF-8 byte array. Immutable and
+	 * safe to share across recording threads; each call gets its own generator.
+	 */
+	private static final ObjectWriter NODE_TEXT_WRITER = JsonMapper.shared().writer();
+
 	private final TimelineService timelineService;
+
+	/**
+	 * Maximum kept body prefix per stored frame, in UTF-8 bytes; frames above it are
+	 * stored truncated (bounded classification members plus a bounded preview, the cap
+	 * covering the preview's kept prefix, not the marker or the metadata). Resolved once
+	 * at construction so recording threads always see one consistent cap.
+	 */
+	private final long maxBodyBytes;
 
 	/**
 	 * Pending request→response correlations, ordered by insertion. When the map exceeds
@@ -70,12 +109,31 @@ public final class McpTrafficRecorder {
 	private final Object pendingLock = new Object();
 
 	/**
-	 * Creates a new traffic recorder.
+	 * Creates a new traffic recorder with the default body-size cap.
 	 * @param timelineService the backing store (must not be {@code null})
 	 */
 	public McpTrafficRecorder(final TimelineService timelineService) {
+		this(timelineService, DEFAULT_MAX_BODY_BYTES);
+	}
+
+	/**
+	 * Creates a new traffic recorder with a body-size cap.
+	 * @param timelineService the backing store (must not be {@code null})
+	 * @param maxBodyBytes maximum stored body size in UTF-8 bytes; values {@code <= 0}
+	 * fall back to {@link #DEFAULT_MAX_BODY_BYTES} with a warning
+	 */
+	public McpTrafficRecorder(final TimelineService timelineService, final long maxBodyBytes) {
 		if (timelineService == null) {
 			throw new IllegalArgumentException("timelineService must not be null");
+		}
+		if (maxBodyBytes <= 0) {
+			LOG.warn(
+					"spring.ai.mcp.inspector.timeline.max-body-bytes={} is not positive; using the default of {} bytes",
+					maxBodyBytes, DEFAULT_MAX_BODY_BYTES);
+			this.maxBodyBytes = DEFAULT_MAX_BODY_BYTES;
+		}
+		else {
+			this.maxBodyBytes = maxBodyBytes;
 		}
 		this.timelineService = timelineService;
 		this.requestCorrelations = new LinkedHashMap<>() {
@@ -113,14 +171,18 @@ public final class McpTrafficRecorder {
 				storePending(new CorrelationKey(sessionId, id), correlationId, progressTokenOf(rawFrame),
 						requestedProtocolVersion);
 			}
+			final StoredFrame stored = storedFrameOf(rawFrame);
 			final TimelineEvent event = new TimelineEvent(UUID.randomUUID().toString(), correlationId, sessionId,
-					TimelineEventType.MCP_JSONRPC_REQUEST, Instant.now(), rawFrame);
+					TimelineEventType.MCP_JSONRPC_REQUEST, Instant.now(), stored.payload(), stored.truncated(),
+					stored.originalBodyBytes());
 			appendWithMdc(correlationId, event);
 		}
 		else if (message instanceof JSONRPCNotification) {
 			final String correlationId = UUID.randomUUID().toString();
+			final StoredFrame stored = storedFrameOf(rawFrame);
 			final TimelineEvent event = new TimelineEvent(UUID.randomUUID().toString(), correlationId, sessionId,
-					TimelineEventType.MCP_JSONRPC_NOTIFICATION, Instant.now(), rawFrame);
+					TimelineEventType.MCP_JSONRPC_NOTIFICATION, Instant.now(), stored.payload(), stored.truncated(),
+					stored.originalBodyBytes());
 			appendWithMdc(correlationId, event);
 		}
 		else {
@@ -164,8 +226,10 @@ public final class McpTrafficRecorder {
 			final JsonNode enrichedFrame = (pending != null && pending.requestedProtocolVersion() != null
 					&& rawFrame instanceof ObjectNode objFrame)
 							? enrichProtocolNegotiation(objFrame, pending.requestedProtocolVersion()) : rawFrame;
+			final StoredFrame stored = storedFrameOf(enrichedFrame);
 			final TimelineEvent event = new TimelineEvent(UUID.randomUUID().toString(), effectiveCorrelationId,
-					sessionId, TimelineEventType.MCP_JSONRPC_RESPONSE, Instant.now(), enrichedFrame);
+					sessionId, TimelineEventType.MCP_JSONRPC_RESPONSE, Instant.now(), stored.payload(),
+					stored.truncated(), stored.originalBodyBytes());
 			appendWithMdc(effectiveCorrelationId, event);
 		}
 		else if (message instanceof JSONRPCNotification notification) {
@@ -180,8 +244,10 @@ public final class McpTrafficRecorder {
 				return;
 			}
 			final String correlationId = UUID.randomUUID().toString();
+			final StoredFrame stored = storedFrameOf(rawFrame);
 			final TimelineEvent event = new TimelineEvent(UUID.randomUUID().toString(), correlationId, sessionId,
-					TimelineEventType.MCP_JSONRPC_NOTIFICATION, Instant.now(), rawFrame);
+					TimelineEventType.MCP_JSONRPC_NOTIFICATION, Instant.now(), stored.payload(), stored.truncated(),
+					stored.originalBodyBytes());
 			appendWithMdc(correlationId, event);
 		}
 		else {
@@ -211,8 +277,10 @@ public final class McpTrafficRecorder {
 			final JsonNode payload) {
 		final String correlationId = (originatingCorrelationId != null) ? originatingCorrelationId
 				: UUID.randomUUID().toString();
+		final StoredFrame stored = storedFrameOf(payload);
 		final TimelineEvent event = new TimelineEvent(UUID.randomUUID().toString(), correlationId, sessionId,
-				TimelineEventType.MCP_STREAM_EVENT, Instant.now(), payload);
+				TimelineEventType.MCP_STREAM_EVENT, Instant.now(), stored.payload(), stored.truncated(),
+				stored.originalBodyBytes());
 		appendWithMdc(correlationId, event);
 	}
 
@@ -426,6 +494,209 @@ public final class McpTrafficRecorder {
 	}
 
 	/**
+	 * Resolves the payload state to store for {@code rawFrame}. Frames whose canonical
+	 * serialization ({@link JsonNode#toString()} output) fits {@link #maxBodyBytes} are
+	 * stored exactly as received. An oversized frame is stored truncated:
+	 * <ul>
+	 * <li>the payload stays an object and keeps the classification members consumers read
+	 * ({@code method}; {@code params.name} and {@code params.requestState}; the
+	 * {@code result} members {@code resultType}, {@code inputRequests},
+	 * {@code requestState}, {@code isError}; the JSON-RPC {@code error} member), each
+	 * bounded by {@link #MAX_METADATA_FIELD_BYTES} independently of the preview; the
+	 * identity members ({@code params.name} and the {@code requestState} members) degrade
+	 * to an explicit JSON null beyond that bound, never to bounded display text, so
+	 * consumers cannot read a truncation marker as an exact join key;</li>
+	 * <li>{@link #BODY_PREVIEW_FIELD} carries the bounded preview: a character-boundary
+	 * prefix of at most {@code maxBodyBytes} UTF-8 bytes plus the
+	 * {@code …[truncated: prefix X of N bytes]} marker.</li>
+	 * </ul>
+	 * The cap therefore covers the kept body prefix; the marker and the copied metadata
+	 * live outside it, each with its own pinned bound. An oversized frame that is not a
+	 * JSON object has no classification to preserve and degrades to the preview text node
+	 * alone. The event always carries the original byte count {@code N}. Byte counting
+	 * streams the canonical text through a {@link BoundedCountingWriter}: no
+	 * payload-sized text or byte array is materialized.
+	 * @param rawFrame the raw frame (may be {@code null})
+	 * @return the stored payload state (never {@code null})
+	 */
+	private StoredFrame storedFrameOf(final JsonNode rawFrame) {
+		if (rawFrame == null) {
+			return StoredFrame.NULL_FRAME;
+		}
+		final BoundedCountingWriter body = new BoundedCountingWriter(this.maxBodyBytes);
+		NODE_TEXT_WRITER.writeValue(body, rawFrame);
+		if (!body.isOverBudget()) {
+			return new StoredFrame(rawFrame, false, null);
+		}
+		final String preview = body.keptText() + truncationMarker(body.keptBytes(), body.totalBytes());
+		if (!rawFrame.isObject()) {
+			// No classifiable shape: degrade to the preview text node alone. The
+			// event still carries truncated=true, so consumers can tell that
+			// classification is unavailable rather than absent because the call
+			// succeeded.
+			return new StoredFrame(JsonNodeFactory.instance.stringNode(preview), true, body.totalBytes());
+		}
+		final ObjectNode stored = classificationOf(rawFrame);
+		stored.put(BODY_PREVIEW_FIELD, preview);
+		return new StoredFrame(stored, true, body.totalBytes());
+	}
+
+	/**
+	 * Copies the small classification members that consumers read off a stored frame
+	 * ({@code method}; {@code params.name} and {@code params.requestState}; the
+	 * {@code result} members {@code resultType}, {@code inputRequests},
+	 * {@code requestState} and {@code isError}; and the JSON-RPC {@code error} member)
+	 * into a fresh object, so tool health classification, the timeline tool filter and
+	 * the multi-round chain grouping keep working over truncated frames. Every copied
+	 * member is bounded by {@link #MAX_METADATA_FIELD_BYTES} independently of the body
+	 * preview. Identity members ({@code params.name} and the {@code requestState}
+	 * members) are equality keys on the consumer side (tool grouping, chain threading):
+	 * beyond the bound they are stored as an explicit JSON null instead of bounded
+	 * display text, which consumers would read as an exact key and conflate distinct
+	 * identities over. Members the frame did not carry are not invented; a classification
+	 * that stays absent therefore means the original frame lacked it, not that truncation
+	 * dropped it.
+	 * @param frame the oversized frame (an object, never {@code null})
+	 * @return the classification skeleton (never {@code null})
+	 */
+	private ObjectNode classificationOf(final JsonNode frame) {
+		final ObjectNode stored = JsonNodeFactory.instance.objectNode();
+		copyField(stored, "method", frame.get("method"));
+		final JsonNode params = frame.get("params");
+		if (params != null && params.isObject()) {
+			final ObjectNode paramsCopy = stored.putObject("params");
+			copyIdentityField(paramsCopy, "name", params.get("name"));
+			copyIdentityField(paramsCopy, "requestState", params.get("requestState"));
+		}
+		final JsonNode result = frame.get("result");
+		if (result != null && result.isObject()) {
+			final ObjectNode resultCopy = stored.putObject("result");
+			copyField(resultCopy, "resultType", result.get("resultType"));
+			copyField(resultCopy, "inputRequests", result.get("inputRequests"));
+			copyIdentityField(resultCopy, "requestState", result.get("requestState"));
+			copyField(resultCopy, "isError", result.get("isError"));
+		}
+		final JsonNode error = frame.get("error");
+		if (error != null && !error.isNull()) {
+			copyErrorMember(stored, error);
+		}
+		return stored;
+	}
+
+	/**
+	 * Copies the JSON-RPC {@code error} member preserving its object shape: the member's
+	 * presence classifies a response as failed, and both the aggregator and the UI read
+	 * it as an object. {@code code}, {@code message} and {@code data} are copied with
+	 * their own bound; a non-object error member is stored as one bounded copy of its
+	 * value.
+	 * @param target the stored skeleton (must not be {@code null})
+	 * @param error the original error member (must not be {@code null})
+	 */
+	private void copyErrorMember(final ObjectNode target, final JsonNode error) {
+		if (!error.isObject()) {
+			copyField(target, "error", error);
+			return;
+		}
+		final ObjectNode errorCopy = target.putObject("error");
+		copyField(errorCopy, "code", error.get("code"));
+		copyField(errorCopy, "message", error.get("message"));
+		copyField(errorCopy, "data", error.get("data"));
+	}
+
+	/**
+	 * Copies one member into the stored skeleton, keeping the value intact when its
+	 * canonical serialization fits {@link #MAX_METADATA_FIELD_BYTES} and storing a
+	 * character-boundary prefix plus the truncation marker otherwise. JSON null and
+	 * absent members are skipped.
+	 * @param target the stored skeleton (must not be {@code null})
+	 * @param name the member name (never {@code null})
+	 * @param value the original member ({@code null} skips the copy)
+	 */
+	private void copyField(final ObjectNode target, final String name, final JsonNode value) {
+		if (value == null || value.isNull()) {
+			return;
+		}
+		target.set(name, boundedCopyOf(value, MAX_METADATA_FIELD_BYTES));
+	}
+
+	/**
+	 * Copies one identity member into the stored skeleton: the exact value when its
+	 * canonical serialization fits {@link #MAX_METADATA_FIELD_BYTES}, an explicit JSON
+	 * null otherwise. Identity members ({@code params.name}, {@code params.requestState},
+	 * {@code result.requestState}) are equality keys on the consumers' side (tool
+	 * grouping, chain threading join), so a bounded display copy would still be read as
+	 * an exact key there and could conflate identities sharing a prefix; the explicit
+	 * null marks the identity as unavailable instead. JSON null and absent members are
+	 * skipped.
+	 * @param target the stored skeleton (must not be {@code null})
+	 * @param name the member name (never {@code null})
+	 * @param value the original member ({@code null} skips the copy)
+	 */
+	private void copyIdentityField(final ObjectNode target, final String name, final JsonNode value) {
+		if (value == null || value.isNull()) {
+			return;
+		}
+		final BoundedCountingWriter out = new BoundedCountingWriter(MAX_METADATA_FIELD_BYTES);
+		NODE_TEXT_WRITER.writeValue(out, value);
+		if (out.isOverBudget()) {
+			target.putNull(name);
+		}
+		else {
+			target.set(name, value);
+		}
+	}
+
+	/**
+	 * Returns {@code value} unchanged when its canonical serialization fits
+	 * {@code maxBytes}, otherwise a text node holding a character-boundary prefix plus
+	 * the truncation marker, so copied metadata carries its own size bound.
+	 * @param value the node to copy (never {@code null})
+	 * @param maxBytes the bound in UTF-8 bytes
+	 * @return the bounded copy (never {@code null})
+	 */
+	private JsonNode boundedCopyOf(final JsonNode value, final long maxBytes) {
+		final BoundedCountingWriter out = new BoundedCountingWriter(maxBytes);
+		NODE_TEXT_WRITER.writeValue(out, value);
+		if (!out.isOverBudget()) {
+			return value;
+		}
+		return JsonNodeFactory.instance
+			.stringNode(out.keptText() + truncationMarker(out.keptBytes(), out.totalBytes()));
+	}
+
+	/**
+	 * Builds the truncation marker appended to every bounded preview. It quotes the kept
+	 * and the original UTF-8 byte counts of the canonical serialization; both are
+	 * measured by the same conservative width table as the kept prefix itself.
+	 * @param prefixBytes the UTF-8 byte count of the kept prefix
+	 * @param totalBytes the UTF-8 byte count of the original text
+	 * @return the marker (never {@code null})
+	 */
+	private static String truncationMarker(final long prefixBytes, final long totalBytes) {
+		return "…[truncated: prefix " + prefixBytes + " of " + totalBytes + " bytes]";
+	}
+
+	/**
+	 * Returns the number of UTF-8 bytes {@code codePoint} encodes. Surrogate code points
+	 * report their CESU-8 width of {@code 3}, which only ever over-counts malformed input
+	 * and keeps the prefix on the safe side of the cap.
+	 * @param codePoint the code point to measure
+	 * @return {@code 1}, {@code 2}, {@code 3} or {@code 4}
+	 */
+	private static int utf8ByteWidth(final int codePoint) {
+		if (codePoint < 0x80) {
+			return 1;
+		}
+		if (codePoint < 0x800) {
+			return 2;
+		}
+		if (codePoint < 0x10000) {
+			return 3;
+		}
+		return 4;
+	}
+
+	/**
 	 * A session-scoped correlation key. Uses {@code (sessionId, requestId)} so that two
 	 * proxy sessions with the same JSON-RPC id do not collide.
 	 *
@@ -452,6 +723,162 @@ public final class McpTrafficRecorder {
 	 * initialize params, or {@code null} for non-initialize requests
 	 */
 	record PendingCorrelation(String correlationId, String progressToken, String requestedProtocolVersion) {
+
+	}
+
+	/**
+	 * The payload state resolved for a raw frame before it is stored.
+	 *
+	 * @param payload the node to store: the frame itself, the classification object with
+	 * {@code bodyPreview}, or the preview text node alone for frames that are not JSON
+	 * objects
+	 * @param truncated whether {@code payload} is a bounded representation of an
+	 * oversized frame
+	 * @param originalBodyBytes the UTF-8 size of the original frame's canonical
+	 * serialization in bytes, set only when {@code truncated}
+	 */
+	private record StoredFrame(JsonNode payload, boolean truncated, Long originalBodyBytes) {
+
+		static final StoredFrame NULL_FRAME = new StoredFrame(null, false, null);
+
+	}
+
+	/**
+	 * Streaming writer that counts the UTF-8 bytes of the text written through it while
+	 * retaining only a character-boundary prefix of at most the configured byte budget:
+	 * counting never materializes the full text or a full byte array. Byte widths follow
+	 * the standard UTF-8 table; an unpaired surrogate counts as its CESU-8 width of
+	 * {@code 3}, which only ever over-counts malformed input (a later encoding replaces
+	 * it with a single byte) and keeps the retained prefix on the safe side of the
+	 * budget.
+	 */
+	private static final class BoundedCountingWriter extends java.io.Writer {
+
+		private final long maxBytes;
+
+		private final StringBuilder kept = new StringBuilder();
+
+		private long keptBytes;
+
+		private long totalBytes;
+
+		private int pendingHighSurrogate = -1;
+
+		BoundedCountingWriter(final long maxBytes) {
+			this.maxBytes = maxBytes;
+		}
+
+		@Override
+		public void write(final int c) {
+			writeChar((char) c);
+		}
+
+		@Override
+		public void write(final char[] cbuf, final int off, final int len) {
+			for (int i = off; i < off + len; i++) {
+				writeChar(cbuf[i]);
+			}
+		}
+
+		@Override
+		public void write(final String str) {
+			final int length = str.length();
+			for (int i = 0; i < length; i++) {
+				writeChar(str.charAt(i));
+			}
+		}
+
+		@Override
+		public void flush() {
+			// In-memory only; nothing to flush.
+		}
+
+		@Override
+		public void close() {
+			// A high surrogate split from its pair by a chunk boundary ends here.
+			if (this.pendingHighSurrogate != -1) {
+				final int high = this.pendingHighSurrogate;
+				this.pendingHighSurrogate = -1;
+				countUnpaired(high);
+			}
+		}
+
+		/**
+		 * Returns whether anything beyond the budget was written, i.e. the text is larger
+		 * than the budget and only a prefix was retained.
+		 * @return {@code true} when the text exceeded the budget
+		 */
+		boolean isOverBudget() {
+			return this.totalBytes > this.maxBytes;
+		}
+
+		/**
+		 * Returns the retained prefix text (never {@code null}).
+		 * @return the characters that fit the budget, whole code points only
+		 */
+		String keptText() {
+			return this.kept.toString();
+		}
+
+		/**
+		 * Returns the UTF-8 byte count of the retained prefix.
+		 * @return the kept byte count
+		 */
+		long keptBytes() {
+			return this.keptBytes;
+		}
+
+		/**
+		 * Returns the UTF-8 byte count of the entire text written, retained or not.
+		 * @return the total byte count
+		 */
+		long totalBytes() {
+			return this.totalBytes;
+		}
+
+		private void writeChar(final char c) {
+			if (this.pendingHighSurrogate != -1) {
+				final int high = this.pendingHighSurrogate;
+				this.pendingHighSurrogate = -1;
+				if (Character.isLowSurrogate(c)) {
+					countCodePoint(Character.toCodePoint((char) high, c));
+					return;
+				}
+				countUnpaired(high);
+			}
+			if (Character.isHighSurrogate(c)) {
+				this.pendingHighSurrogate = c;
+				return;
+			}
+			if (Character.isLowSurrogate(c)) {
+				countUnpaired(c);
+				return;
+			}
+			countCodePoint(c);
+		}
+
+		private void countUnpaired(final int surrogate) {
+			this.totalBytes += 3;
+			keep(surrogate, 3);
+		}
+
+		private void countCodePoint(final int codePoint) {
+			final int width = utf8ByteWidth(codePoint);
+			this.totalBytes += width;
+			keep(codePoint, width);
+		}
+
+		private void keep(final int codePoint, final int width) {
+			// The decision must use the stream position (totalBytes, which counts every
+			// byte written so far), not the kept sum: comparing against the kept sum
+			// would
+			// re-admit later narrow characters after a wide character crossed the budget,
+			// producing a retained text that is no longer a prefix.
+			if (this.totalBytes <= this.maxBytes) {
+				this.kept.appendCodePoint(codePoint);
+				this.keptBytes += width;
+			}
+		}
 
 	}
 

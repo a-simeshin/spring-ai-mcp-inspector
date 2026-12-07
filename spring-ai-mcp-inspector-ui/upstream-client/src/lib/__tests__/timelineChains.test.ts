@@ -4,10 +4,12 @@
 // share one chain id anchored at the ORIGINAL call's pair correlation id,
 // while unrelated traffic stays untouched.
 import {
+  isInputRequiredStoredResult,
   threadInputRequiredChains,
   summarizeChain,
   ChainSourceEvent,
 } from "../timelineChains";
+import { isInputRequiredResult } from "../inputRequired";
 
 let nextEventId = 0;
 
@@ -114,6 +116,191 @@ describe("threadInputRequiredChains (SEP-2322 Timeline correlation)", () => {
       rounds: 3,
       toolName: "book_seat",
       state: "completed",
+    });
+  });
+
+  it("threads a multi-round chain whose stored frames are capped", () => {
+    // Frames over the stored-body cap keep the classification members the
+    // threading reads (params.name, params.requestState, result.resultType,
+    // result.requestState, result.inputRequests) plus a bodyPreview member;
+    // the big fields are gone from the stored payload.
+    const cappedRequest = (
+      correlationId: string,
+      timestamp: string,
+      requestState?: string,
+    ): ChainSourceEvent => ({
+      id: correlationId,
+      correlationId,
+      sessionId: null,
+      type: "MCP_JSONRPC_REQUEST",
+      timestamp,
+      payload: {
+        jsonrpc: "2.0",
+        method: "tools/call",
+        params: {
+          name: "book_seat",
+          ...(requestState === undefined ? {} : { requestState }),
+        },
+        bodyPreview: '{"jsonrpc":"2.0",…[truncated: prefix 64 of 6000 bytes]}',
+      },
+    });
+    const cappedResponse = (
+      correlationId: string,
+      timestamp: string,
+      result: Record<string, unknown>,
+    ): ChainSourceEvent => ({
+      id: correlationId,
+      correlationId,
+      sessionId: null,
+      type: "MCP_JSONRPC_RESPONSE",
+      timestamp,
+      payload: {
+        jsonrpc: "2.0",
+        result,
+        bodyPreview: '{"jsonrpc":"2.0",…[truncated: prefix 64 of 6000 bytes]}',
+      },
+    });
+    const threaded = threadInputRequiredChains([
+      cappedRequest("cp1", "2026-11-02T10:00:00.000Z"),
+      cappedResponse("cp1", "2026-11-02T10:00:01.000Z", inputRequiredResult("S1")),
+      cappedRequest("cp2", "2026-11-02T10:00:05.000Z", "S1"),
+      cappedResponse("cp2", "2026-11-02T10:00:06.000Z", inputRequiredResult("S2")),
+      cappedRequest("cp3", "2026-11-02T10:00:10.000Z", "S2"),
+      // the final capped answer carries no classification members at all
+      cappedResponse("cp3", "2026-11-02T10:00:11.000Z", {}),
+    ]);
+    const chainIds = new Set(threaded.map((event) => event.chainId));
+    expect(chainIds).toEqual(new Set(["cp1"]));
+    const summary = summarizeChain(threaded);
+    expect(summary).toEqual({
+      rounds: 3,
+      toolName: "book_seat",
+      state: "completed",
+    });
+  });
+
+  it("does not join capped frames whose stored identity members are explicit null", () => {
+    // The recorder stores requestState and params.name beyond the metadata
+    // bound as explicit null (never as bounded display text): distinct chains
+    // whose states were lost must not thread through truncation markers, and
+    // an ordinary chain with fitting states still threads.
+    const cappedStored = (
+      correlationId: string,
+      timestamp: string,
+      kind: "request" | "response",
+    ): ChainSourceEvent => ({
+      id: correlationId,
+      correlationId,
+      sessionId: null,
+      type: kind === "request" ? "MCP_JSONRPC_REQUEST" : "MCP_JSONRPC_RESPONSE",
+      timestamp,
+      payload:
+        kind === "request"
+          ? {
+              jsonrpc: "2.0",
+              method: "tools/call",
+              params: { name: null, requestState: null },
+              bodyPreview: '{"jsonrpc":"2.0",…[truncated: prefix 64 of 6000 bytes]}',
+            }
+          : {
+              jsonrpc: "2.0",
+              result: {
+                resultType: "input_required",
+                inputRequests: {
+                  "req-1": { method: "elicitation/create", params: { message: "Which seat?" } },
+                },
+                requestState: null,
+              },
+              bodyPreview: '{"jsonrpc":"2.0",…[truncated: prefix 64 of 6000 bytes]}',
+            },
+    });
+    const threaded = threadInputRequiredChains([
+      cappedStored("cx1", "2026-11-02T10:00:00.000Z", "request"),
+      cappedStored("cx1", "2026-11-02T10:00:01.000Z", "response"),
+      cappedStored("cx2", "2026-11-02T10:00:02.000Z", "request"),
+      cappedStored("cx2", "2026-11-02T10:00:03.000Z", "response"),
+      request("po1", "2026-11-02T10:00:04.000Z"),
+      response("po1", "2026-11-02T10:00:05.000Z", { result: inputRequiredResult("S9") }),
+      request("po2", "2026-11-02T10:00:06.000Z", { requestState: "S9" }),
+      response("po2", "2026-11-02T10:00:07.000Z", { result: finalResult() }),
+    ]);
+    // the capped pairs stay ungrouped: identity unavailable, nothing to join on
+    const cappedIds = threaded
+      .filter((event) => event.correlationId.startsWith("cx"))
+      .map((event) => event.chainId);
+    expect(cappedIds).toEqual([null, null, null, null]);
+    const cappedSummary = summarizeChain(threaded.filter((event) => event.correlationId === "cx1"));
+    // an unavailable state still reads as awaiting-input, never as completed
+    expect(cappedSummary.state).toBe("awaiting-input");
+    // the ordinary fitting chain threads exactly as before
+    const ordinaryIds = new Set(
+      threaded.filter((event) => event.correlationId.startsWith("po")).map((event) => event.chainId),
+    );
+    expect(ordinaryIds).toEqual(new Set(["po1"]));
+  });
+
+  it("reports an error state for a capped JSON-RPC error answer", () => {
+    // The capped stored frame keeps the error member as an object; its
+    // presence must still mark the chain as failed.
+    const cappedErrorAnswer: ChainSourceEvent = {
+      id: "ce2",
+      correlationId: "ce2",
+      sessionId: null,
+      type: "MCP_JSONRPC_RESPONSE",
+      timestamp: "2026-11-02T10:00:06.000Z",
+      payload: {
+        jsonrpc: "2.0",
+        error: { code: -32602, message: "requestState mismatch" },
+        bodyPreview: '{"jsonrpc":"2.0",…[truncated: prefix 64 of 6000 bytes]}',
+      },
+    };
+    const chain = (
+      threadInputRequiredChains([
+        {
+          id: "ce1",
+          correlationId: "ce1",
+          sessionId: null,
+          type: "MCP_JSONRPC_REQUEST",
+          timestamp: "2026-11-02T10:00:00.000Z",
+          payload: {
+            jsonrpc: "2.0",
+            method: "tools/call",
+            params: { name: "book_seat" },
+            bodyPreview: '{"jsonrpc":"2.0",…[truncated: prefix 64 of 6000 bytes]}',
+          },
+        },
+        {
+          id: "ce1r",
+          correlationId: "ce1",
+          sessionId: null,
+          type: "MCP_JSONRPC_RESPONSE",
+          timestamp: "2026-11-02T10:00:01.000Z",
+          payload: {
+            jsonrpc: "2.0",
+            result: inputRequiredResult("SE"),
+            bodyPreview: '{"jsonrpc":"2.0",…[truncated: prefix 64 of 6000 bytes]}',
+          },
+        },
+        {
+          id: "ce2q",
+          correlationId: "ce2",
+          sessionId: null,
+          type: "MCP_JSONRPC_REQUEST",
+          timestamp: "2026-11-02T10:00:05.000Z",
+          payload: {
+            jsonrpc: "2.0",
+            method: "tools/call",
+            params: { name: "book_seat", requestState: "SE" },
+            bodyPreview: '{"jsonrpc":"2.0",…[truncated: prefix 64 of 6000 bytes]}',
+          },
+        },
+        cappedErrorAnswer,
+      ]).filter((event) => event.chainId !== null) as ChainSourceEvent[]
+    ).slice();
+    expect(summarizeChain(chain)).toEqual({
+      rounds: 2,
+      toolName: "book_seat",
+      state: "error",
     });
   });
 
@@ -311,5 +498,44 @@ describe("summarizeChain (chain rendering facts)", () => {
       toolName: "book_seat",
       state: "error",
     });
+  });
+});
+
+describe("isInputRequiredStoredResult (stored-frame sentinel)", () => {
+  const nullStateSentinel = {
+    resultType: "input_required",
+    inputRequests: { "req-1": { method: "elicitation/create" } },
+    requestState: null,
+  };
+
+  it("accepts a stored frame whose requestState was lost to the cap", () => {
+    expect(isInputRequiredStoredResult(nullStateSentinel)).toBe(true);
+  });
+
+  it("accepts an ordinary stored frame with exact identity members", () => {
+    expect(
+      isInputRequiredStoredResult({
+        resultType: "input_required",
+        inputRequests: { "req-1": { method: "elicitation/create" } },
+        requestState: "S1",
+      }),
+    ).toBe(true);
+  });
+
+  it("rejects shapes that are not actionable input_required frames", () => {
+    expect(
+      isInputRequiredStoredResult({
+        resultType: "input_required",
+        requestState: null,
+      }),
+    ).toBe(false);
+    expect(isInputRequiredStoredResult(finalResult())).toBe(false);
+    expect(isInputRequiredStoredResult(null)).toBe(false);
+  });
+
+  it("keeps the live guard strict on the sentinel shape", () => {
+    // The same shape is a stored-only sentinel: the live SEP-2322 validator
+    // that App.tsx and the retry controller run on raw replies rejects it.
+    expect(isInputRequiredResult(nullStateSentinel)).toBe(false);
   });
 });

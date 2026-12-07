@@ -601,6 +601,23 @@ class ExceptionLeakDetectorTests {
 		}
 
 		@Test
+		void enrichedCopyCarriesTruncationMetadata() {
+			// A stored frame over the body cap carries truncation metadata; the
+			// enriched copy must preserve it alongside the _leak annotation.
+			final ObjectNode storedPayload = responsePayload(E11000 + "\n" + E11000);
+			final TimelineEvent response = new TimelineEvent("resp-t", null, null,
+					TimelineEventType.MCP_JSONRPC_RESPONSE, T, storedPayload, Boolean.TRUE, 4242L);
+			final TimelineEvent log = logEvent("log-t", T.minusSeconds(1), "ERROR", "insert failed",
+					"org.springframework.dao.DuplicateKeyException: " + E11000 + "\n\tat a.B(B.java:1)");
+
+			final List<TimelineEvent> enriched = DETECTOR.enrich(new ArrayList<>(List.of(response, log)));
+
+			assertThat(enriched).hasSize(2);
+			assertThat(enriched.get(0).truncated()).isTrue();
+			assertThat(enriched.get(0).originalBodyBytes()).isEqualTo(4242L);
+		}
+
+		@Test
 		void enrichWithoutMatchesReturnsSameListInstance() {
 			final List<TimelineEvent> events = List.of(logEvent("log-n", T, "INFO", "hello", null));
 			assertThat(DETECTOR.enrich(events)).isSameAs(events);

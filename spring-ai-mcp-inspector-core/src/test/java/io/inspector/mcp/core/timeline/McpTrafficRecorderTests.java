@@ -16,9 +16,12 @@
 
 package io.inspector.mcp.core.timeline;
 
+import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
@@ -26,6 +29,10 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import io.modelcontextprotocol.spec.McpSchema;
 import io.modelcontextprotocol.spec.McpSchema.JSONRPCMessage;
 import org.junit.jupiter.api.BeforeEach;
@@ -36,6 +43,7 @@ import org.mockito.ArgumentMatchers;
 import org.slf4j.MDC;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.JsonNodeFactory;
 import tools.jackson.databind.node.ObjectNode;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -72,6 +80,382 @@ class McpTrafficRecorderTests {
 		@DisplayName("rejects null TimelineService")
 		void rejectsNullTimelineService() {
 			assertThatThrownBy(() -> new McpTrafficRecorder(null)).isInstanceOf(IllegalArgumentException.class);
+		}
+
+	}
+
+	@Nested
+	@DisplayName("maxBodyBytes")
+	class MaxBodyBytes {
+
+		@Test
+		@DisplayName("stores a frame at the cap intact and a frame one byte over truncated")
+		void storesFrameAtCapIntactAndOneByteOverTruncated() throws Exception {
+			// given
+			final ObjectNode rawFrame = McpTrafficRecorderTests.this.mapper.createObjectNode()
+				.put("jsonrpc", "2.0")
+				.put("id", 1)
+				.put("method", "tools/call");
+			rawFrame.putObject("params").put("data", "x".repeat(100));
+			final int frameBytes = rawFrame.toString().getBytes(StandardCharsets.UTF_8).length;
+
+			// when: the cap equals the frame size exactly
+			final BoundedTimelineService exactCap = new BoundedTimelineService();
+			new McpTrafficRecorder(exactCap, frameBytes).recordOutbound("s-1",
+					McpTrafficRecorderTests.this.deserialize(rawFrame), rawFrame);
+
+			// then: intact, no truncation metadata
+			final List<TimelineEvent> intactEvents = exactCap.query(TimelineQuery.all());
+			assertThat(intactEvents).hasSize(1);
+			final TimelineEvent intact = intactEvents.get(0);
+			assertThat(intact.truncated()).isFalse();
+			assertThat(intact.originalBodyBytes()).isNull();
+			assertThat(intact.payload()).isEqualTo(rawFrame);
+
+			// when: the cap is one byte smaller
+			final BoundedTimelineService overCap = new BoundedTimelineService();
+			new McpTrafficRecorder(overCap, frameBytes - 1).recordOutbound("s-1",
+					McpTrafficRecorderTests.this.deserialize(rawFrame), rawFrame);
+
+			// then: truncated with the original size preserved and the classification
+			// kept
+			final List<TimelineEvent> truncatedEvents = overCap.query(TimelineQuery.all());
+			assertThat(truncatedEvents).hasSize(1);
+			final TimelineEvent truncated = truncatedEvents.get(0);
+			assertThat(truncated.truncated()).isTrue();
+			assertThat(truncated.originalBodyBytes()).isEqualTo(frameBytes);
+			assertThat(truncated.type()).isEqualTo(TimelineEventType.MCP_JSONRPC_REQUEST);
+			assertThat(truncated.sessionId()).isEqualTo("s-1");
+			assertThat(truncated.payload().get("method").asText()).isEqualTo("tools/call");
+			assertThat(truncated.payload().get("params").has("data")).isFalse();
+			final String preview = truncated.payload().get(McpTrafficRecorder.BODY_PREVIEW_FIELD).asText();
+			final String marker = "…[truncated: prefix " + (frameBytes - 1) + " of " + frameBytes + " bytes]";
+			assertThat(preview).isEqualTo(rawFrame.toString().substring(0, frameBytes - 1) + marker);
+		}
+
+		@Test
+		@DisplayName("truncates an oversized request to classification members plus the capped preview")
+		void truncatesOversizedRequestToClassificationPlusPreview() throws Exception {
+			// given
+			final BoundedTimelineService store = new BoundedTimelineService();
+			final McpTrafficRecorder capped = new McpTrafficRecorder(store, 1024);
+			final ObjectNode rawFrame = McpTrafficRecorderTests.this.mapper.createObjectNode()
+				.put("jsonrpc", "2.0")
+				.put("id", 7)
+				.put("method", "tools/call");
+			rawFrame.putObject("params").put("name", "weather").put("data", "x".repeat(4096));
+			final String json = rawFrame.toString();
+			final int originalBytes = json.getBytes(StandardCharsets.UTF_8).length;
+			assertThat(originalBytes).isGreaterThan(1024);
+
+			// when
+			capped.recordOutbound("s-1", McpTrafficRecorderTests.this.deserialize(rawFrame), rawFrame);
+
+			// then: the stored body preview is the 1024-byte prefix plus the exact marker
+			// and the classification members survive independently of the preview
+			final List<TimelineEvent> events = store.query(TimelineQuery.all());
+			assertThat(events).hasSize(1);
+			final TimelineEvent event = events.get(0);
+			assertThat(event.truncated()).isTrue();
+			assertThat(event.originalBodyBytes()).isEqualTo(originalBytes);
+			assertThat(event.payload().isObject()).isTrue();
+			assertThat(event.payload().get("method").asText()).isEqualTo("tools/call");
+			assertThat(event.payload().path("params").path("name").asText()).isEqualTo("weather");
+			final String marker = "…[truncated: prefix 1024 of " + originalBytes + " bytes]";
+			assertThat(event.payload().get(McpTrafficRecorder.BODY_PREVIEW_FIELD).asText())
+				.isEqualTo(json.substring(0, 1024) + marker);
+			assertThat(capped.pendingCorrelations()).isEqualTo(1);
+		}
+
+		@Test
+		@DisplayName("cuts an oversized frame at a code point boundary")
+		void cutsOversizedFrameAtCodePointBoundary() throws Exception {
+			// given: the cap lands inside the first emoji of the data run
+			final BoundedTimelineService store = new BoundedTimelineService();
+			final ObjectNode rawFrame = McpTrafficRecorderTests.this.mapper.createObjectNode()
+				.put("jsonrpc", "2.0")
+				.put("id", 1)
+				.put("method", "tools/call");
+			rawFrame.putObject("params").put("data", "x".repeat(1000) + "😀😀😀😀😀");
+			final String json = rawFrame.toString();
+			final int emojiStartBytes = json.substring(0, json.indexOf("😀")).getBytes(StandardCharsets.UTF_8).length;
+			final McpTrafficRecorder capped = new McpTrafficRecorder(store, emojiStartBytes + 5);
+
+			// when
+			capped.recordOutbound("s-1", McpTrafficRecorderTests.this.deserialize(rawFrame), rawFrame);
+
+			// then: the kept prefix keeps whole code points only and quotes the original
+			// size
+			final TimelineEvent event = store.query(TimelineQuery.all()).get(0);
+			assertThat(event.truncated()).isTrue();
+			assertThat(event.originalBodyBytes()).isEqualTo(json.getBytes(StandardCharsets.UTF_8).length);
+			final String stored = event.payload().get(McpTrafficRecorder.BODY_PREVIEW_FIELD).asText();
+			final String prefix = stored.substring(0, stored.indexOf("…[truncated: prefix "));
+			assertThat(json.startsWith(prefix)).isTrue();
+			assertThat(prefix.getBytes(StandardCharsets.UTF_8).length).isLessThanOrEqualTo(emojiStartBytes + 5);
+			assertThat(prefix.endsWith("😀")).isTrue();
+			assertThat(Character.isHighSurrogate(prefix.charAt(prefix.length() - 1))).isFalse();
+			assertThat(stored).endsWith(" of " + event.originalBodyBytes() + " bytes]");
+		}
+
+		@Test
+		@DisplayName("keeps request/response pairing for truncated frames")
+		void keepsRequestResponsePairingForTruncatedFrames() throws Exception {
+			// given
+			final BoundedTimelineService store = new BoundedTimelineService();
+			final McpTrafficRecorder capped = new McpTrafficRecorder(store, 512);
+			final ObjectNode request = McpTrafficRecorderTests.this.mapper.createObjectNode()
+				.put("jsonrpc", "2.0")
+				.put("id", 9)
+				.put("method", "tools/call");
+			request.putObject("params").put("data", "x".repeat(4096));
+			final ObjectNode response = McpTrafficRecorderTests.this.mapper.createObjectNode()
+				.put("jsonrpc", "2.0")
+				.put("id", 9)
+				.put("result", "y".repeat(4096));
+
+			// when
+			capped.recordOutbound("s-9", McpTrafficRecorderTests.this.deserialize(request), request);
+			capped.recordInbound("s-9", McpTrafficRecorderTests.this.deserialize(response), response);
+
+			// then: both oversized events keep their correlation and session
+			final List<TimelineEvent> events = store.query(TimelineQuery.all());
+			assertThat(events).hasSize(2);
+			final TimelineEvent requestEvent = events.stream()
+				.filter((candidate) -> candidate.type() == TimelineEventType.MCP_JSONRPC_REQUEST)
+				.findFirst()
+				.orElseThrow();
+			final TimelineEvent responseEvent = events.stream()
+				.filter((candidate) -> candidate.type() == TimelineEventType.MCP_JSONRPC_RESPONSE)
+				.findFirst()
+				.orElseThrow();
+			assertThat(requestEvent.truncated()).isTrue();
+			assertThat(responseEvent.truncated()).isTrue();
+			assertThat(requestEvent.payload().get("method").asText()).isEqualTo("tools/call");
+			assertThat(responseEvent.payload().has(McpTrafficRecorder.BODY_PREVIEW_FIELD)).isTrue();
+			assertThat(requestEvent.correlationId()).isNotNull();
+			assertThat(responseEvent.correlationId()).isEqualTo(requestEvent.correlationId());
+			assertThat(responseEvent.sessionId()).isEqualTo("s-9");
+			assertThat(capped.pendingCorrelations()).isEqualTo(0);
+		}
+
+		@Test
+		@DisplayName("falls back to the default cap with a warning when the value is not positive")
+		void fallsBackToDefaultCapWithWarningWhenNotPositive() throws Exception {
+			// given
+			final Logger log = (Logger) org.slf4j.LoggerFactory.getLogger(McpTrafficRecorder.class);
+			final ListAppender<ILoggingEvent> appender = new ListAppender<>();
+			appender.start();
+			log.addAppender(appender);
+			try {
+				new McpTrafficRecorder(new BoundedTimelineService(), 0);
+				new McpTrafficRecorder(new BoundedTimelineService(), -5);
+			}
+			finally {
+				log.detachAppender(appender);
+			}
+			assertThat(appender.list).hasSize(2);
+			assertThat(appender.list).allSatisfy((event) -> {
+				assertThat(event.getLevel()).isEqualTo(Level.WARN);
+				assertThat(event.getFormattedMessage()).contains("max-body-bytes").contains("65536");
+			});
+			assertThat(appender.list.get(0).getFormattedMessage()).contains("max-body-bytes=0");
+			assertThat(appender.list.get(1).getFormattedMessage()).contains("max-body-bytes=-5");
+
+			// when: a frame bigger than the 64 KiB default is recorded
+			final BoundedTimelineService store = new BoundedTimelineService();
+			final McpTrafficRecorder fallback = new McpTrafficRecorder(store, 0);
+			final ObjectNode rawFrame = McpTrafficRecorderTests.this.mapper.createObjectNode()
+				.put("jsonrpc", "2.0")
+				.put("id", 1)
+				.put("method", "tools/call");
+			rawFrame.putObject("params").put("data", "x".repeat(70000));
+			final int originalBytes = rawFrame.toString().getBytes(StandardCharsets.UTF_8).length;
+			fallback.recordOutbound("s-1", McpTrafficRecorderTests.this.deserialize(rawFrame), rawFrame);
+
+			// then: the default cap applies
+			final TimelineEvent event = store.query(TimelineQuery.all()).get(0);
+			assertThat(event.truncated()).isTrue();
+			assertThat(event.originalBodyBytes()).isEqualTo(originalBytes);
+			assertThat(event.payload().get(McpTrafficRecorder.BODY_PREVIEW_FIELD).asText())
+				.contains("prefix 65536 of " + originalBytes + " bytes]");
+		}
+
+		@Test
+		@DisplayName("preserves the classification members of oversized frames at an explicitly small cap")
+		void preservesClassificationMembersOfOversizedFrames() throws Exception {
+			// given: a 64-byte cap, so every frame below is truncated
+			final BoundedTimelineService store = new BoundedTimelineService();
+			final McpTrafficRecorder capped = new McpTrafficRecorder(store, 64);
+			final ObjectNode request = McpTrafficRecorderTests.this.mapper.createObjectNode()
+				.put("jsonrpc", "2.0")
+				.put("id", 21)
+				.put("method", "tools/call");
+			request.putObject("params")
+				.put("name", "weather")
+				.put("requestState", "rs-9")
+				.put("arguments", "a".repeat(500));
+			final ObjectNode response = McpTrafficRecorderTests.this.mapper.createObjectNode()
+				.put("jsonrpc", "2.0")
+				.put("id", 21);
+			final ObjectNode result = response.putObject("result");
+			result.putArray("content").addObject().put("type", "text").put("text", "r".repeat(500));
+			result.put("isError", true);
+			result.put("requestState", "rs-10");
+			result.put("resultType", "input_required");
+
+			// when
+			capped.recordOutbound("s-cap", McpTrafficRecorderTests.this.deserialize(request), request);
+			capped.recordInbound("s-cap", McpTrafficRecorderTests.this.deserialize(response), response);
+
+			// then: the request classification (method, tool name, request state)
+			// survives
+			final List<TimelineEvent> events = store.query(TimelineQuery.all());
+			final TimelineEvent requestEvent = events.stream()
+				.filter((candidate) -> candidate.type() == TimelineEventType.MCP_JSONRPC_REQUEST)
+				.findFirst()
+				.orElseThrow();
+			assertThat(requestEvent.truncated()).isTrue();
+			assertThat(requestEvent.payload().get("method").asText()).isEqualTo("tools/call");
+			assertThat(requestEvent.payload().path("params").path("name").asText()).isEqualTo("weather");
+			assertThat(requestEvent.payload().path("params").path("requestState").asText()).isEqualTo("rs-9");
+			assertThat(requestEvent.payload().path("params").has("arguments")).isFalse();
+
+			// and the response classification (isError, request state, result type)
+			// survives
+			final TimelineEvent responseEvent = events.stream()
+				.filter((candidate) -> candidate.type() == TimelineEventType.MCP_JSONRPC_RESPONSE)
+				.findFirst()
+				.orElseThrow();
+			assertThat(responseEvent.truncated()).isTrue();
+			final JsonNode storedResult = responseEvent.payload().get("result");
+			assertThat(storedResult.isObject()).isTrue();
+			assertThat(storedResult.get("isError").isBoolean()).isTrue();
+			assertThat(storedResult.get("isError").asBoolean()).isTrue();
+			assertThat(storedResult.get("requestState").asText()).isEqualTo("rs-10");
+			assertThat(storedResult.get("resultType").asText()).isEqualTo("input_required");
+			assertThat(storedResult.has("content")).isFalse();
+		}
+
+		@Test
+		@DisplayName("oversized error members keep their object shape with a per-member bound")
+		void oversizedErrorMemberKeepsObjectShapeAndBound() throws Exception {
+			// given
+			final BoundedTimelineService store = new BoundedTimelineService();
+			final McpTrafficRecorder capped = new McpTrafficRecorder(store, 64);
+			final ObjectNode response = McpTrafficRecorderTests.this.mapper.createObjectNode()
+				.put("jsonrpc", "2.0")
+				.put("id", 22);
+			final ObjectNode error = response.putObject("error");
+			error.put("code", -32603);
+			error.put("message", "m".repeat(2000));
+			error.putObject("data").put("detail", "d".repeat(2000));
+
+			// when
+			capped.recordInbound("s-cap", McpTrafficRecorderTests.this.deserialize(response), response);
+
+			// then: the error stays an object (consumers read its presence), the code
+			// survives intact, and message/data are bounded copies with their own markers
+			final TimelineEvent event = store.query(TimelineQuery.all()).get(0);
+			final JsonNode storedError = event.payload().get("error");
+			assertThat(storedError.isObject()).isTrue();
+			assertThat(storedError.get("code").asInt()).isEqualTo(-32603);
+			assertThat(storedError.get("message").asText())
+				.isEqualTo("\"" + "m".repeat(1023) + "…[truncated: prefix 1024 of 2002 bytes]");
+			assertThat(storedError.get("data").asText()).contains("…[truncated: prefix 1024 of ");
+		}
+
+		@Test
+		@DisplayName("display copies carry their own bound, independent of the body cap")
+		void metadataCopiesCarryTheirOwnBound() throws Exception {
+			// given: a small body cap and an error message far beyond the metadata
+			// bound
+			final BoundedTimelineService store = new BoundedTimelineService();
+			final McpTrafficRecorder capped = new McpTrafficRecorder(store, 64);
+			final ObjectNode response = McpTrafficRecorderTests.this.mapper.createObjectNode()
+				.put("jsonrpc", "2.0")
+				.put("id", 23);
+			response.putObject("error").put("code", -32603).put("message", "e".repeat(2000));
+
+			// when
+			capped.recordInbound("s-cap", McpTrafficRecorderTests.this.deserialize(response), response);
+
+			// then: the display copy is a 1024-byte prefix plus the marker, pinning the
+			// metadata bound semantics (prefix fits the bound, the marker sits outside
+			// it); display text never becomes an equality key, so a bounded copy is
+			// safe here
+			final TimelineEvent event = store.query(TimelineQuery.all()).get(0);
+			final JsonNode storedMessage = event.payload().path("error").path("message");
+			assertThat(storedMessage.isTextual()).isTrue();
+			assertThat(storedMessage.asText())
+				.isEqualTo("\"" + "e".repeat(1023) + "…[truncated: prefix 1024 of 2002 bytes]");
+		}
+
+		@Test
+		@DisplayName("identity members beyond the metadata bound store explicit nulls on both sides of the pair")
+		void identityMembersBeyondTheBoundStoreExplicitNull() throws Exception {
+			// given: a 64-byte cap; the re-send echoes an over-bound requestState and
+			// the input_required answer carries an over-bound one of its own
+			final BoundedTimelineService store = new BoundedTimelineService();
+			final McpTrafficRecorder capped = new McpTrafficRecorder(store, 64);
+			final ObjectNode request = McpTrafficRecorderTests.this.mapper.createObjectNode()
+				.put("jsonrpc", "2.0")
+				.put("id", 24)
+				.put("method", "tools/call");
+			request.putObject("params").put("name", "n".repeat(2000)).put("requestState", "s".repeat(2000));
+			final ObjectNode response = McpTrafficRecorderTests.this.mapper.createObjectNode()
+				.put("jsonrpc", "2.0")
+				.put("id", 24);
+			final ObjectNode result = response.putObject("result");
+			result.putArray("content").addObject().put("type", "text").put("text", "r".repeat(500));
+			result.put("resultType", "input_required");
+			result.put("requestState", "r".repeat(2000));
+			result.put("isError", false);
+
+			// when
+			capped.recordOutbound("s-cap", McpTrafficRecorderTests.this.deserialize(request), request);
+			capped.recordInbound("s-cap", McpTrafficRecorderTests.this.deserialize(response), response);
+
+			// then: every over-bound identity member is an explicit JSON null on the
+			// stored frame, never a display string, so the consumer sees the join key
+			// as unavailable instead of conflating distinct states over a prefix; the
+			// small classification members around them stay exact
+			final List<TimelineEvent> events = store.query(TimelineQuery.all());
+			final TimelineEvent requestEvent = events.stream()
+				.filter((candidate) -> candidate.type() == TimelineEventType.MCP_JSONRPC_REQUEST)
+				.findFirst()
+				.orElseThrow();
+			assertThat(requestEvent.payload().path("params").path("name").isNull()).isTrue();
+			assertThat(requestEvent.payload().path("params").path("requestState").isNull()).isTrue();
+			final TimelineEvent responseEvent = events.stream()
+				.filter((candidate) -> candidate.type() == TimelineEventType.MCP_JSONRPC_RESPONSE)
+				.findFirst()
+				.orElseThrow();
+			assertThat(responseEvent.payload().path("result").path("requestState").isNull()).isTrue();
+			assertThat(responseEvent.payload().path("result").path("resultType").asText()).isEqualTo("input_required");
+			assertThat(responseEvent.payload().path("result").path("isError").isBoolean()).isTrue();
+		}
+
+		@Test
+		@DisplayName("an oversized frame that is not a JSON object stays a preview text node")
+		void truncatedNonObjectFrameStaysPreviewTextNode() {
+			// given: a raw frame that never was an object, so no classification exists
+			final BoundedTimelineService store = new BoundedTimelineService();
+			final McpTrafficRecorder capped = new McpTrafficRecorder(store, 64);
+			final McpSchema.JSONRPCResponse orphan = mock(McpSchema.JSONRPCResponse.class);
+			given(orphan.id()).willReturn(24);
+
+			// when
+			capped.recordInbound("s-cap", orphan, JsonNodeFactory.instance.textNode("z".repeat(500)));
+
+			// then: preview text node alone, with truncated=true marking the unavailable
+			// classification
+			final TimelineEvent event = store.query(TimelineQuery.all()).get(0);
+			assertThat(event.truncated()).isTrue();
+			assertThat(event.originalBodyBytes()).isEqualTo(502);
+			assertThat(event.payload().isTextual()).isTrue();
+			assertThat(event.payload().asText())
+				.isEqualTo("\"" + "z".repeat(63) + "…[truncated: prefix 64 of 502 bytes]");
 		}
 
 	}
@@ -1245,6 +1629,174 @@ class McpTrafficRecorderTests {
 				.findFirst()
 				.orElseThrow();
 			assertThat(responseEvent.payload().get("_protocolNegotiation")).isNotNull();
+		}
+
+	}
+
+	@Nested
+	@DisplayName("tool health over the cap")
+	class ToolHealthOverCap {
+
+		private static final Instant BASE = Instant.parse("2026-11-15T12:00:00Z");
+
+		@Test
+		@DisplayName("counts and classifies oversized calls correctly at an explicitly small cap")
+		void countsAndClassifiesOversizedCallsAtSmallCap() throws Exception {
+			// given: a 64-byte cap, so every recorded frame below is truncated; four
+			// calls to the same oversized tool: success, tool-level failure, JSON-RPC
+			// error, and one request without any response
+			final BoundedTimelineService store = new BoundedTimelineService();
+			final McpTrafficRecorder capped = new McpTrafficRecorder(store, 64);
+			final Set<String> seenCorrelations = new HashSet<>();
+			final List<String> correlations = new ArrayList<>();
+
+			recordPair(store, capped, 31, "big", false, seenCorrelations, correlations);
+			recordPair(store, capped, 32, "big", true, seenCorrelations, correlations);
+			recordJsonRpcErrorPair(store, capped, 33, "big", seenCorrelations, correlations);
+			// the last call is never answered
+			final ObjectNode lastRequest = oversizedRequest(34, "big");
+			capped.recordOutbound("s-cap", McpTrafficRecorderTests.this.deserialize(lastRequest), lastRequest);
+			collectNewCorrelation(store, seenCorrelations, correlations);
+
+			// when: rebuild the event list newest-first with explicit timestamps so the
+			// aggregation order is deterministic (pairs 100 ms apart, answers 50 ms late)
+			final List<TimelineEvent> events = new ArrayList<>();
+			events.add(
+					rewrapped(store, correlations.get(3), TimelineEventType.MCP_JSONRPC_REQUEST, BASE.plusMillis(300)));
+			events.add(rewrapped(store, correlations.get(2), TimelineEventType.MCP_JSONRPC_RESPONSE,
+					BASE.plusMillis(250)));
+			events.add(
+					rewrapped(store, correlations.get(2), TimelineEventType.MCP_JSONRPC_REQUEST, BASE.plusMillis(200)));
+			events.add(rewrapped(store, correlations.get(1), TimelineEventType.MCP_JSONRPC_RESPONSE,
+					BASE.plusMillis(150)));
+			events.add(
+					rewrapped(store, correlations.get(1), TimelineEventType.MCP_JSONRPC_REQUEST, BASE.plusMillis(100)));
+			events.add(
+					rewrapped(store, correlations.get(0), TimelineEventType.MCP_JSONRPC_RESPONSE, BASE.plusMillis(50)));
+			events.add(rewrapped(store, correlations.get(0), TimelineEventType.MCP_JSONRPC_REQUEST, BASE));
+			final List<ToolHealthStat> stats = ToolHealthAggregator.computeToolHealth(events);
+
+			// then: the oversized calls are counted and classified over the cap: none of
+			// them disappears from the aggregate and no answered failure counts as
+			// success
+			assertThat(stats).hasSize(1);
+			final ToolHealthStat stat = stats.get(0);
+			assertThat(stat.method()).isEqualTo("big");
+			assertThat(stat.calls()).isEqualTo(4);
+			assertThat(stat.errors()).isEqualTo(3);
+			assertThat(stat.noResponse()).isEqualTo(1);
+			assertThat(stat.errorRate()).isEqualTo(0.75);
+			assertThat(stat.p50Ms()).isEqualTo(50);
+			assertThat(stat.p95Ms()).isEqualTo(50);
+			assertThat(stat.lastIsError()).isTrue();
+			assertThat(stat.lastCallAt()).isEqualTo(BASE.plusMillis(300).toEpochMilli());
+		}
+
+		@Test
+		@DisplayName("unavailable identities are not grouped by their truncated text")
+		void unavailableIdentityIsNotGroupedByTruncatedText() throws Exception {
+			// given: a 64-byte cap and three calls: two tools whose names exceed the
+			// metadata bound (distinct values over one shared prefix) and one whose
+			// name fits; the stored frames carry explicit nulls for the over-bound
+			// names
+			final BoundedTimelineService store = new BoundedTimelineService();
+			final McpTrafficRecorder capped = new McpTrafficRecorder(store, 64);
+			final Set<String> seenCorrelations = new HashSet<>();
+			final List<String> correlations = new ArrayList<>();
+
+			recordPair(store, capped, 41, "a".repeat(1100), false, seenCorrelations, correlations);
+			recordPair(store, capped, 42, "a".repeat(1099) + "b", false, seenCorrelations, correlations);
+			recordPair(store, capped, 43, "small", false, seenCorrelations, correlations);
+
+			// when: rebuild the event list newest-first with explicit timestamps
+			final List<TimelineEvent> events = new ArrayList<>();
+			events.add(rewrapped(store, correlations.get(2), TimelineEventType.MCP_JSONRPC_RESPONSE,
+					BASE.plusMillis(300)));
+			events.add(
+					rewrapped(store, correlations.get(2), TimelineEventType.MCP_JSONRPC_REQUEST, BASE.plusMillis(250)));
+			events.add(rewrapped(store, correlations.get(1), TimelineEventType.MCP_JSONRPC_RESPONSE,
+					BASE.plusMillis(200)));
+			events.add(
+					rewrapped(store, correlations.get(1), TimelineEventType.MCP_JSONRPC_REQUEST, BASE.plusMillis(150)));
+			events.add(rewrapped(store, correlations.get(0), TimelineEventType.MCP_JSONRPC_RESPONSE,
+					BASE.plusMillis(100)));
+			events
+				.add(rewrapped(store, correlations.get(0), TimelineEventType.MCP_JSONRPC_REQUEST, BASE.plusMillis(50)));
+			final List<ToolHealthStat> stats = ToolHealthAggregator.computeToolHealth(events);
+
+			// then: the two over-bound identities land in the explicit unknown bucket,
+			// never under their truncated text (the old bounded copy would have
+			// conflated these two distinct tools over the shared prefix), and the
+			// fitting name keeps its own exact entry
+			assertThat(stats).hasSize(2);
+			assertThat(stats).extracting(ToolHealthStat::method).containsExactly("small", "unknown");
+			final ToolHealthStat unknown = stats.stream()
+				.filter((candidate) -> ToolHealthAggregator.UNKNOWN_TOOL.equals(candidate.method()))
+				.findFirst()
+				.orElseThrow();
+			assertThat(unknown.calls()).isEqualTo(2);
+			assertThat(unknown.errors()).isZero();
+			assertThat(unknown.noResponse()).isZero();
+		}
+
+		private void recordPair(final BoundedTimelineService store, final McpTrafficRecorder capped, final int id,
+				final String tool, final boolean isError, final Set<String> seen, final List<String> correlations)
+				throws Exception {
+			final ObjectNode request = oversizedRequest(id, tool);
+			capped.recordOutbound("s-cap", McpTrafficRecorderTests.this.deserialize(request), request);
+			final ObjectNode response = McpTrafficRecorderTests.this.mapper.createObjectNode()
+				.put("jsonrpc", "2.0")
+				.put("id", id);
+			final ObjectNode result = response.putObject("result");
+			result.putArray("content").addObject().put("type", "text").put("text", "r".repeat(500));
+			result.put("isError", isError);
+			capped.recordInbound("s-cap", McpTrafficRecorderTests.this.deserialize(response), response);
+			collectNewCorrelation(store, seen, correlations);
+		}
+
+		private void recordJsonRpcErrorPair(final BoundedTimelineService store, final McpTrafficRecorder capped,
+				final int id, final String tool, final Set<String> seen, final List<String> correlations)
+				throws Exception {
+			final ObjectNode request = oversizedRequest(id, tool);
+			capped.recordOutbound("s-cap", McpTrafficRecorderTests.this.deserialize(request), request);
+			final ObjectNode response = McpTrafficRecorderTests.this.mapper.createObjectNode()
+				.put("jsonrpc", "2.0")
+				.put("id", id);
+			response.putObject("error").put("code", -32603).put("message", "e".repeat(500));
+			capped.recordInbound("s-cap", McpTrafficRecorderTests.this.deserialize(response), response);
+			collectNewCorrelation(store, seen, correlations);
+		}
+
+		private ObjectNode oversizedRequest(final int id, final String tool) {
+			final ObjectNode request = McpTrafficRecorderTests.this.mapper.createObjectNode()
+				.put("jsonrpc", "2.0")
+				.put("id", id)
+				.put("method", "tools/call");
+			request.putObject("params").put("name", tool).put("data", "x".repeat(500));
+			return request;
+		}
+
+		private void collectNewCorrelation(final BoundedTimelineService store, final Set<String> seen,
+				final List<String> correlations) {
+			final String fresh = store.query(TimelineQuery.all())
+				.stream()
+				.map(TimelineEvent::correlationId)
+				.filter((candidate) -> candidate != null && !seen.contains(candidate))
+				.findFirst()
+				.orElseThrow();
+			seen.add(fresh);
+			correlations.add(fresh);
+		}
+
+		private TimelineEvent rewrapped(final BoundedTimelineService store, final String correlationId,
+				final TimelineEventType type, final Instant timestamp) {
+			final TimelineEvent source = store.query(TimelineQuery.all())
+				.stream()
+				.filter((candidate) -> candidate.type() == type && correlationId.equals(candidate.correlationId()))
+				.findFirst()
+				.orElseThrow();
+			return new TimelineEvent(source.id(), source.correlationId(), source.sessionId(), source.type(), timestamp,
+					source.payload(), source.truncated(), source.originalBodyBytes());
 		}
 
 	}
