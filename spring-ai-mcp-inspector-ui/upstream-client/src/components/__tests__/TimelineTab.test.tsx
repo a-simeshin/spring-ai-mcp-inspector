@@ -1133,20 +1133,27 @@ describe("TimelineTab SEP-2322 input_required chain", () => {
         screen.queryByTestId("timeline-session-error-summary"),
       ).toBeInTheDocument(),
     );
-    const summarySpan = screen.getByTestId("timeline-session-error-summary");
-    expect(summarySpan).toHaveTextContent("SSE 16 MiB cap hit");
-    expect(summarySpan).toHaveClass("md:hidden");
-    expect(summarySpan).toHaveAttribute(
-      "title",
-      "Upstream error (Inbound SSE event exceeds the maximum allowed size of 16777216 bytes)",
-    );
+    // The summary is its own full-width line (the inline flex child gets no
+    // usable width at 375px next to the fixed timestamp and type cells).
+    const summaryLine = screen.getByTestId("timeline-session-error-summary");
+    expect(summaryLine).toHaveTextContent("SSE 16 MiB cap hit");
+    expect(summaryLine).toHaveClass("md:hidden");
 
+    // The desktop full verbatim title span stays in the DOM (the media query
+    // only swaps visibility; jsdom renders both).
     const fullSpan = screen.getByTestId("timeline-session-error-title-full");
     expect(fullSpan).toHaveClass("md:inline");
     expect(fullSpan).toHaveTextContent(
       "Upstream error (Inbound SSE event exceeds the maximum allowed size of 16777216 bytes)",
     );
+    expect(fullSpan).toHaveAttribute(
+      "title",
+      "Upstream error (Inbound SSE event exceeds the maximum allowed size of 16777216 bytes)",
+    );
 
+    // Expanding replaces the summary line with the full wrapped verbatim
+    // message: the expanded title div repeats the full text and the payload
+    // JSON carries the sse_size_cap discriminator.
     fireEvent.click(screen.getByTestId("timeline-row"));
     const expandedTitleDiv = () =>
       screen.getByText(
@@ -1156,6 +1163,7 @@ describe("TimelineTab SEP-2322 input_required chain", () => {
             "Upstream error (Inbound SSE event exceeds the maximum allowed size of 16777216 bytes)",
       );
     await waitFor(() => expect(expandedTitleDiv()).toBeInTheDocument());
+    expect(screen.queryByTestId("timeline-session-error-summary")).toBeNull();
     expect(screen.getByTestId("timeline-row")).toHaveTextContent(
       "sse_size_cap",
     );

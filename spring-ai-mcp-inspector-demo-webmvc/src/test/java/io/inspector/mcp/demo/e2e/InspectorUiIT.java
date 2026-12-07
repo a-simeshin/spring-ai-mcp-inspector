@@ -6503,14 +6503,17 @@ class InspectorUiIT {
 		@Story("Narrow viewport session error row keeps the size-cap summary visible")
 		@Severity(SeverityLevel.CRITICAL)
 		@Description("At 375x812 the collapsed SESSION ERROR row renders the short SSE size-cap "
-				+ "summary span; the full verbatim title truncates to nothing at that width (issue "
-				+ "#426 rework review). A real tap expands the row with the full wrapped verbatim "
-				+ "message, and both states are captured.")
+				+ "summary as its own full-width line; the inline full verbatim title has no usable "
+				+ "width at that viewport (issue #426 rework review). A real tap expands the row "
+				+ "with the full wrapped verbatim message, and both states are captured.")
 		void sessionErrorRow_atNarrowViewport_showsSizeCapSummaryCollapsedAndFullMessageExpanded() {
 			ResponsiveTestHelpers.setViewportExactly(375, 812);
 			try {
 				clickTab("timeline");
-				final SelenideElement row = $$("[data-testid=timeline-row]").findBy(text("SSE 16 MiB cap hit"))
+				// The row is located by its unique SESSION ERROR type label (the
+				// short summary line only renders while the row is collapsed, so
+				// it cannot serve as the anchor before the collapse step below).
+				final SelenideElement row = $$("[data-testid=timeline-row]").findBy(text("SESSION ERROR"))
 					.shouldBe(visible, Duration.ofSeconds(15));
 				// Collapse the row if an earlier method of this group left it
 				// expanded (per-group app and shared browser: the expansion is
@@ -6519,20 +6522,24 @@ class InspectorUiIT {
 					row.click();
 					row.shouldNotHave(text("sse_size_cap"), Duration.ofSeconds(10));
 				}
-				// The summary is painted, not clipped to a zero-width box (the
-				// narrow-viewport defect this test pins: the collapsed row used
-				// to show only the timestamp and the type label).
+				// Collapsed narrow: the short size-limit summary is its own
+				// painted full-width line (the defect this test pins: the row
+				// used to show only the timestamp and the type label).
+				final SelenideElement summary = row.$("[data-testid=timeline-session-error-summary]")
+					.shouldBe(visible, Duration.ofSeconds(10));
+				summary.shouldHave(text("SSE 16 MiB cap hit"));
 				final Object summaryWidth = Selenide.executeJavaScript(
 						"const el = document.querySelector('[data-testid=\\'timeline-session-error-summary\\']');"
 								+ "return el === null ? null : el.getBoundingClientRect().width;");
-				Assertions.assertNotNull(summaryWidth, "the summary span must exist in the DOM");
+				Assertions.assertNotNull(summaryWidth, "the summary line must exist in the DOM");
 				Assertions.assertTrue(((Number) summaryWidth).doubleValue() > 0.5d,
 						"the collapsed size-cap summary must be painted at 375px");
 				Selenide.screenshot("timeline-session-error-narrow-collapsed");
 				// Real input: the tap expands the row with the full wrapped
-				// verbatim message.
+				// verbatim message, replacing the summary line.
 				row.click();
 				row.shouldHave(text(CAP_MESSAGE), Duration.ofSeconds(10));
+				row.shouldNotHave(text("SSE 16 MiB cap hit"));
 				Selenide.screenshot("timeline-session-error-narrow-expanded");
 			}
 			finally {

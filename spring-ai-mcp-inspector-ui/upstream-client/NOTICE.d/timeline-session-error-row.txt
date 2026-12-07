@@ -8,11 +8,12 @@ typed SSE size-cap McpTransportException), rows are styled in the red family
 (text-red-400 / border-l-red-500 / bg-red-950/30, distinct from connect-failure
 amber), and the collapsed title carries "Upstream error (<verbatim typed SDK
 message>)" with the same title repeated above the raw payload when the row is
-expanded. Narrow (<768px) collapsed viewports swap the full title for a short
-size-limit summary span (SSE <size> cap hit, parsed from the verbatim message)
-because the truncated full title paints nothing usable at mobile widths (issue
-#426 rework review); the verbatim text stays in the tooltip attribute and in the
-expanded block.
+expanded. Narrow (<768px) collapsed viewports render a short size-limit summary
+line (SSE <size> cap hit, parsed from the verbatim message) below the timestamp
+and type cells, because the truncated full title has no usable width at mobile
+widths (issue #426 rework review); the verbatim text stays in the tooltip
+attribute on the desktop title and in the expanded block, which replaces the
+summary line.
 
 Covered by src/components/__tests__/TimelineTab.test.tsx (the MCP_SESSION_ERROR row
 pin: verbatim title, red classes; the narrow summary span with the tooltip kept

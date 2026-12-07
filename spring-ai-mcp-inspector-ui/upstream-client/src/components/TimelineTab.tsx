@@ -464,27 +464,19 @@ function TimelineEventRow({
             {connectFailedHintText ? `. ${connectFailedHintText}` : ""}
           </span>
         ) : sessionErrorTitle ? (
-          <>
-            {/* [spring-ai-mcp-inspector PATCH] Session-error collapsed title
-                (issue #426 rework): desktop keeps the full verbatim message;
-                narrow (<768px) viewports swap in the short size-limit summary
-                because the truncated full title paints nothing usable at
-                mobile widths. Both spans keep the full title as tooltip. */}
-            <span
-              data-testid="timeline-session-error-title-full"
-              className="hidden md:inline truncate min-w-0 flex-1"
-              title={sessionErrorTitle}
-            >
-              {sessionErrorTitle}
-            </span>
-            <span
-              data-testid="timeline-session-error-summary"
-              className="md:hidden truncate min-w-0 flex-1"
-              title={sessionErrorTitle}
-            >
-              {sessionErrorSummary}
-            </span>
-          </>
+          /* [spring-ai-mcp-inspector PATCH] Session-error collapsed title
+              (issue #426 rework): desktop (>=768px) keeps the full verbatim
+              message; below the md breakpoint the truncated flex child gets
+              no usable width next to the fixed timestamp and type cells, so
+              the summary moves to its own full-width line rendered after the
+              title row. */
+          <span
+            data-testid="timeline-session-error-title-full"
+            className="hidden md:inline truncate min-w-0 flex-1"
+            title={sessionErrorTitle}
+          >
+            {sessionErrorTitle}
+          </span>
         ) : (
           <span className="truncate min-w-0 flex-1">{label}</span>
         )}
@@ -531,6 +523,20 @@ function TimelineEventRow({
           </span>
         )}
       </div>
+      {/* [spring-ai-mcp-inspector PATCH] Session-error narrow summary line
+          (issue #426 rework): below the md breakpoint the collapsed row
+          renders the short size-limit summary as its own full-width line
+          (visible even at 375px, where the inline title has no usable
+          width); the expanded row replaces it with the full verbatim
+          message block. */}
+      {sessionErrorSummary && !expanded && (
+        <div
+          data-testid="timeline-session-error-summary"
+          className="md:hidden mt-1 text-[11px] font-mono opacity-90 break-words"
+        >
+          {sessionErrorSummary}
+        </div>
+      )}
       {expanded ? (
         <div className="mt-1 text-[11px] font-mono opacity-80 overflow-x-auto whitespace-pre-wrap max-h-40 overflow-y-auto">
           {negotiation && <ProtocolNegotiationBlock negotiation={negotiation} />}
