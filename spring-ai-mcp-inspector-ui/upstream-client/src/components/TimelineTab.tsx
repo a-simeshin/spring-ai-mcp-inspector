@@ -392,6 +392,31 @@ function TimelineEventRow({
         }`
       : null;
 
+  // [spring-ai-mcp-inspector PATCH] Session-error rows (issue #426 rework):
+  // collapsed narrow (<768px) viewports cannot paint the full verbatim
+  // title (the truncated flex child gets no usable width next to the fixed
+  // timestamp and type cells), so they carry a short size-limit summary
+  // parsed from the message; the verbatim text stays in the title attribute
+  // and in the expanded block.
+  const sessionErrorSummary =
+    type === "MCP_SESSION_ERROR"
+      ? (() => {
+          const message =
+            typeof payload["message"] === "string" ? payload["message"] : "";
+          const bytes = message.match(/size of (\d+) bytes/);
+          if (!bytes) {
+            return "Session error";
+          }
+          const value = Number(bytes[1]);
+          const mib = 1024 * 1024;
+          const size =
+            value >= mib && value % mib === 0
+              ? `${value / mib} MiB`
+              : `${value} bytes`;
+          return `SSE ${size} cap hit`;
+        })()
+      : null;
+
   const colorClass = isError ? ERROR_COLOR : (EVENT_COLORS[type] || "text-gray-400");
   const bgClass = isError ? ERROR_BG : (EVENT_BG[type] || "bg-gray-950/30");
 
@@ -439,9 +464,27 @@ function TimelineEventRow({
             {connectFailedHintText ? `. ${connectFailedHintText}` : ""}
           </span>
         ) : sessionErrorTitle ? (
-          <span className="truncate min-w-0 flex-1" title={sessionErrorTitle}>
-            {sessionErrorTitle}
-          </span>
+          <>
+            {/* [spring-ai-mcp-inspector PATCH] Session-error collapsed title
+                (issue #426 rework): desktop keeps the full verbatim message;
+                narrow (<768px) viewports swap in the short size-limit summary
+                because the truncated full title paints nothing usable at
+                mobile widths. Both spans keep the full title as tooltip. */}
+            <span
+              data-testid="timeline-session-error-title-full"
+              className="hidden md:inline truncate min-w-0 flex-1"
+              title={sessionErrorTitle}
+            >
+              {sessionErrorTitle}
+            </span>
+            <span
+              data-testid="timeline-session-error-summary"
+              className="md:hidden truncate min-w-0 flex-1"
+              title={sessionErrorTitle}
+            >
+              {sessionErrorSummary}
+            </span>
+          </>
         ) : (
           <span className="truncate min-w-0 flex-1">{label}</span>
         )}

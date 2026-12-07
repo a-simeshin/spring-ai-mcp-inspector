@@ -1117,6 +1117,50 @@ describe("TimelineTab SEP-2322 input_required chain", () => {
     expect(row).toHaveClass("bg-red-950/30");
   });
 
+  // [spring-ai-mcp-inspector PATCH] Narrow-viewport pin (issue #426 rework
+  // review): below the md breakpoint the collapsed row renders the short
+  // size-limit summary span instead of the truncated verbatim title (which
+  // paints nothing usable at 375px); the full message stays in the tooltip
+  // attribute and in the expanded block. jsdom applies no media queries, so
+  // both spans are in the DOM here; the painted-at-375px proof is live in
+  // InspectorUiIT$TimelineSessionError.
+  it("renders MCP_SESSION_ERROR narrow collapsed summary with the full title kept as tooltip and expanded", async () => {
+    mockFetch([SESSION_ERROR_EVENT]);
+    renderTab();
+
+    await waitFor(() =>
+      expect(
+        screen.queryByTestId("timeline-session-error-summary"),
+      ).toBeInTheDocument(),
+    );
+    const summarySpan = screen.getByTestId("timeline-session-error-summary");
+    expect(summarySpan).toHaveTextContent("SSE 16 MiB cap hit");
+    expect(summarySpan).toHaveClass("md:hidden");
+    expect(summarySpan).toHaveAttribute(
+      "title",
+      "Upstream error (Inbound SSE event exceeds the maximum allowed size of 16777216 bytes)",
+    );
+
+    const fullSpan = screen.getByTestId("timeline-session-error-title-full");
+    expect(fullSpan).toHaveClass("md:inline");
+    expect(fullSpan).toHaveTextContent(
+      "Upstream error (Inbound SSE event exceeds the maximum allowed size of 16777216 bytes)",
+    );
+
+    fireEvent.click(screen.getByTestId("timeline-row"));
+    const expandedTitleDiv = () =>
+      screen.getByText(
+        (_content, element) =>
+          element?.tagName === "DIV" &&
+          element.textContent ===
+            "Upstream error (Inbound SSE event exceeds the maximum allowed size of 16777216 bytes)",
+      );
+    await waitFor(() => expect(expandedTitleDiv()).toBeInTheDocument());
+    expect(screen.getByTestId("timeline-row")).toHaveTextContent(
+      "sse_size_cap",
+    );
+  });
+
   // [spring-ai-mcp-inspector PATCH] The client-side merge is the only source
   // of KEEP_ALIVE rows: /api/timeline never returns them (#235), so the
   // fixtures above pin row styling only. These tests render TimelineTab with

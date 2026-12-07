@@ -40,7 +40,9 @@ MCP Inspector UI `0.22.0`, Java 17+.
   inbound size cap no longer breaks the proxy session silently: the
   typed `McpTransportException` is recorded as a session-scoped
   `mcp.session.error` timeline event and rendered in the Timeline with
-  the verbatim SDK message (#469).
+  the verbatim SDK message (#469). On narrow viewports the collapsed row
+  keeps a short size-limit summary visible while the full message stays
+  in the expanded row (#469).
 
 ### Internal, docs and build
 

@@ -8,12 +8,18 @@ typed SSE size-cap McpTransportException), rows are styled in the red family
 (text-red-400 / border-l-red-500 / bg-red-950/30, distinct from connect-failure
 amber), and the collapsed title carries "Upstream error (<verbatim typed SDK
 message>)" with the same title repeated above the raw payload when the row is
-expanded.
+expanded. Narrow (<768px) collapsed viewports swap the full title for a short
+size-limit summary span (SSE <size> cap hit, parsed from the verbatim message)
+because the truncated full title paints nothing usable at mobile widths (issue
+#426 rework review); the verbatim text stays in the tooltip attribute and in the
+expanded block.
 
 Covered by src/components/__tests__/TimelineTab.test.tsx (the MCP_SESSION_ERROR row
-pin: verbatim title, red classes) and live by the demo-webmvc
+pin: verbatim title, red classes; the narrow summary span with the tooltip kept
+and the full title retained expanded) and live by the demo-webmvc
 InspectorUiIT$TimelineSessionError Selenide IT (real browser: collapsed and
-expanded captures; the session-scoped recorder query returns the event, proving
+expanded captures on the wide viewport plus the pinned narrow 375x812 states
+with a real tap; the session-scoped recorder query returns the event, proving
 the message belongs to the affected session; the fixture injects the verbatim
 mcp-core 2.1.0 message through the production recording API, no oversized payload
 is ever sent).
