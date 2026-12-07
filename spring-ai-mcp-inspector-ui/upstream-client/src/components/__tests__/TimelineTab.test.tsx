@@ -993,6 +993,39 @@ describe("TimelineTab SEP-2322 input_required chain", () => {
     expect(screen.queryByTestId("timeline-chain")).toBeNull();
   });
 
+  it("badges a capped null-requestState frame as actionable", async () => {
+    // Stored-body cap (#326): the over-bound identity member is stored as an
+    // explicit JSON null; the stored-frame detector still treats the frame as
+    // actionable through its inputRequests (the live validator rejects it).
+    mockFetch([
+      {
+        ...chainEvents[1],
+        payload: {
+          jsonrpc: "2.0",
+          id: 1,
+          result: {
+            resultType: "input_required",
+            inputRequests: {
+              "req-1": {
+                method: "elicitation/create",
+                params: { message: "Which seat?" },
+              },
+            },
+            requestState: null,
+          },
+        },
+      },
+    ]);
+    renderTab();
+
+    await waitFor(() =>
+      expect(
+        screen.getByTestId("timeline-input-required-badge"),
+      ).toBeInTheDocument(),
+    );
+    expect(screen.queryByTestId("timeline-chain")).toBeNull();
+  });
+
   it("shows awaiting-input on a chain whose last answer needs more input", async () => {
     // The re-send went out but its answer never arrived (or answered with
     // another input_required round that is not recorded yet): the chain's

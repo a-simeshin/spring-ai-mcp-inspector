@@ -191,9 +191,6 @@ class McpTrafficRecorderTests {
 			assertThat(event.originalBodyBytes()).isEqualTo(json.getBytes(StandardCharsets.UTF_8).length);
 			final String stored = event.payload().get(McpTrafficRecorder.BODY_PREVIEW_FIELD).asText();
 			final String prefix = stored.substring(0, stored.indexOf("…[truncated: prefix "));
-			System.out.println("PROBE storedTail=[" + stored.substring(Math.max(0, stored.length() - 90)) + "]");
-			System.out.println("PROBE jsonTail=[" + json.substring(Math.max(0, json.length() - 40)) + "]");
-			System.out.println("PROBE originalBytes=" + event.originalBodyBytes());
 			assertThat(json.startsWith(prefix)).isTrue();
 			assertThat(prefix.getBytes(StandardCharsets.UTF_8).length).isLessThanOrEqualTo(emojiStartBytes + 5);
 			assertThat(prefix.endsWith("😀")).isTrue();
