@@ -53,6 +53,10 @@ type TimelineEventType =
   // proxy connect-failure path (issue #250); mirrors
   // io.inspector.mcp.core.timeline.TimelineEventType.MCP_CONNECT_FAILED.
   | "MCP_CONNECT_FAILED"
+  // [spring-ai-mcp-inspector PATCH] Terminal upstream transport errors
+  // recorded by the proxy on a live session (issue #426); mirrors
+  // io.inspector.mcp.core.timeline.TimelineEventType.MCP_SESSION_ERROR.
+  | "MCP_SESSION_ERROR"
   | "APP_LOG"
   | "KEEP_ALIVE";
 
@@ -86,6 +90,9 @@ const EVENT_COLORS: Record<TimelineEventType, string> = {
   // [spring-ai-mcp-inspector PATCH] Amber for connect failures (issue #250):
   // distinct from request blue / response green / notification yellow.
   MCP_CONNECT_FAILED: "text-amber-400 border-l-amber-500",
+  // [spring-ai-mcp-inspector PATCH] Red for session errors (issue #426):
+  // the same red family as tool errors; the typed message lives in the title.
+  MCP_SESSION_ERROR: "text-red-400 border-l-red-500",
   APP_LOG: "text-gray-400 border-l-gray-500",
   KEEP_ALIVE: "text-cyan-400 border-l-cyan-500",
 };
@@ -97,6 +104,8 @@ const EVENT_BG: Record<TimelineEventType, string> = {
   MCP_STREAM_EVENT: "bg-purple-950/30",
   // [spring-ai-mcp-inspector PATCH] Amber for connect failures (issue #250).
   MCP_CONNECT_FAILED: "bg-amber-950/30",
+  // [spring-ai-mcp-inspector PATCH] Red for session errors (issue #426).
+  MCP_SESSION_ERROR: "bg-red-950/30",
   APP_LOG: "bg-gray-950/30",
   KEEP_ALIVE: "bg-cyan-950/30",
 };
@@ -374,6 +383,42 @@ function TimelineEventRow({
           : null
       : null;
 
+  // [spring-ai-mcp-inspector PATCH] Session-error rows (issue #426): the
+  // collapsed title carries "Upstream error" with the verbatim typed SDK
+  // message. The payload fields come from
+  // McpTrafficRecorder.recordSessionError.
+  const sessionErrorTitle =
+    type === "MCP_SESSION_ERROR"
+      ? `Upstream error${
+          typeof payload["message"] === "string" ? ` (${payload["message"]})` : ""
+        }`
+      : null;
+
+  // [spring-ai-mcp-inspector PATCH] Session-error rows (issue #426 rework):
+  // collapsed narrow (<768px) viewports cannot paint the full verbatim
+  // title (the truncated flex child gets no usable width next to the fixed
+  // timestamp and type cells), so they carry a short size-limit summary
+  // parsed from the message; the verbatim text stays in the title attribute
+  // and in the expanded block.
+  const sessionErrorSummary =
+    type === "MCP_SESSION_ERROR"
+      ? (() => {
+          const message =
+            typeof payload["message"] === "string" ? payload["message"] : "";
+          const bytes = message.match(/size of (\d+) bytes/);
+          if (!bytes) {
+            return "Session error";
+          }
+          const value = Number(bytes[1]);
+          const mib = 1024 * 1024;
+          const size =
+            value >= mib && value % mib === 0
+              ? `${value / mib} MiB`
+              : `${value} bytes`;
+          return `SSE ${size} cap hit`;
+        })()
+      : null;
+
   const colorClass = isError ? ERROR_COLOR : (EVENT_COLORS[type] || "text-gray-400");
   const bgClass = isError ? ERROR_BG : (EVENT_BG[type] || "bg-gray-950/30");
 
@@ -419,6 +464,20 @@ function TimelineEventRow({
           >
             {connectFailedTitle}
             {connectFailedHintText ? `. ${connectFailedHintText}` : ""}
+          </span>
+        ) : sessionErrorTitle ? (
+          /* [spring-ai-mcp-inspector PATCH] Session-error collapsed title
+              (issue #426 rework): desktop (>=768px) keeps the full verbatim
+              message; below the md breakpoint the truncated flex child gets
+              no usable width next to the fixed timestamp and type cells, so
+              the summary moves to its own full-width line rendered after the
+              title row. */
+          <span
+            data-testid="timeline-session-error-title-full"
+            className="hidden md:inline truncate min-w-0 flex-1"
+            title={sessionErrorTitle}
+          >
+            {sessionErrorTitle}
           </span>
         ) : (
           <span className="truncate min-w-0 flex-1">{label}</span>
@@ -466,6 +525,20 @@ function TimelineEventRow({
           </span>
         )}
       </div>
+      {/* [spring-ai-mcp-inspector PATCH] Session-error narrow summary line
+          (issue #426 rework): below the md breakpoint the collapsed row
+          renders the short size-limit summary as its own full-width line
+          (visible even at 375px, where the inline title has no usable
+          width); the expanded row replaces it with the full verbatim
+          message block. */}
+      {sessionErrorSummary && !expanded && (
+        <div
+          data-testid="timeline-session-error-summary"
+          className="md:hidden mt-1 text-[11px] font-mono opacity-90 break-words"
+        >
+          {sessionErrorSummary}
+        </div>
+      )}
       {expanded ? (
         <div className="mt-1 text-[11px] font-mono opacity-80 overflow-x-auto whitespace-pre-wrap max-h-40 overflow-y-auto">
           {negotiation && <ProtocolNegotiationBlock negotiation={negotiation} />}
@@ -478,6 +551,9 @@ function TimelineEventRow({
               {connectFailedTitle}
               {connectFailedHintText ? `. ${connectFailedHintText}` : ""}
             </div>
+          )}
+          {sessionErrorTitle && (
+            <div className="mb-1 whitespace-normal">{sessionErrorTitle}</div>
           )}
           {Object.keys(payload).length > 0 ? (
             <div className="mb-1">{JSON.stringify(payload, null, 2)}</div>
@@ -809,8 +885,13 @@ const TimelineTab = ({ sessionId }: { sessionId?: string | null }) => {
               </button>
             )}
             <label className="flex items-center gap-1 text-xs opacity-70 cursor-pointer">
+              {/* [spring-ai-mcp-inspector PATCH] demo E2E anchor (issue #426
+                  rework): the session-error IT freezes the poll before row
+                  interaction, so arriving frames cannot shift the rows under
+                  a click. */}
               <input
                 type="checkbox"
+                data-testid="timeline-auto-refresh-toggle"
                 checked={autoRefresh}
                 onChange={(e) => setAutoRefresh(e.target.checked)}
                 className="w-3 h-3"

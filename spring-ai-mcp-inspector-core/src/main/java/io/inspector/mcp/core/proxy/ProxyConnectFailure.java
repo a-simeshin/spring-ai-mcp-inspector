@@ -154,4 +154,36 @@ public record ProxyConnectFailure(Reason reason, String message) {
 		return new ProxyConnectFailure(Reason.UNKNOWN, "failed to connect to the MCP server");
 	}
 
+	/**
+	 * Message signature the MCP Java SDK puts on the typed SSE size-cap
+	 * {@code McpTransportException} (both the per-line and the accumulated-event bound
+	 * name "the maximum allowed size" plus the byte count, verified against the mcp-core
+	 * 2.1.0 sources on this head ({@code ResponseBodyHandlers$SseEventParser} and
+	 * {@code $Utf8LineDecoder} throw the typed error) and pinned by
+	 * {@code UpstreamSseSizeCapTests}).
+	 */
+	private static final String SSE_SIZE_CAP_SIGNATURE = "exceeds the maximum allowed size";
+
+	/**
+	 * Detects the SDK's typed SSE size-cap error (issue #426) anywhere in the cause chain
+	 * and returns its verbatim message. {@link ProxyConnectFailure#classify}
+	 * intentionally maps this error to {@link Reason#UNKNOWN}: the capped stream dies but
+	 * the session's request/response POST path may stay alive, so the session must not be
+	 * torn down - the error is surfaced on the timeline instead.
+	 * @param error the exception surfaced by the session transport (may be {@code null})
+	 * @return the message of the first {@code McpTransportException} carrying the size
+	 * cap signature, or {@code null} when the error is not one
+	 */
+	public static String upstreamSseSizeCapMessage(final Throwable error) {
+		Throwable current = error;
+		while (current != null) {
+			if (current instanceof McpTransportException && current.getMessage() != null
+					&& current.getMessage().contains(SSE_SIZE_CAP_SIGNATURE)) {
+				return current.getMessage();
+			}
+			current = current.getCause();
+		}
+		return null;
+	}
+
 }
