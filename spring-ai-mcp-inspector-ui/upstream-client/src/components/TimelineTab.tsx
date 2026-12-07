@@ -206,10 +206,13 @@ function errorTextOf(payload: Record<string, unknown>): string | null {
 // [spring-ai-mcp-inspector PATCH] Stored-body cap (#326): resolve what the
 // recorder kept for a truncated event. The preview text is the bodyPreview
 // member on object frames, or the whole (string) payload for frames that
-// were not JSON objects; the recorder-appended marker
-// (…[truncated: prefix X of N bytes]) carries the kept prefix length, with
-// the UTF-8 byte length of the stored text as the defensive fallback.
-const TRUNCATION_MARKER_RE = /…\[truncated: prefix (\d+) of (\d+) bytes\]/;
+// were not JSON objects. Only the terminal marker the recorder appends at
+// the very end of the preview (…[truncated: prefix X of N bytes]) carries
+// the kept prefix length: a frame body may quote marker-like text, and that
+// quoted text must not change the badge numbers. The UTF-8 byte length of
+// the stored text stays the defensive fallback when the terminal marker is
+// absent.
+const TRUNCATION_MARKER_RE = /…\[truncated: prefix (\d+) of (\d+) bytes\]$/;
 
 function truncatedPreviewOf(event: TimelineEvent): {
   text: string;

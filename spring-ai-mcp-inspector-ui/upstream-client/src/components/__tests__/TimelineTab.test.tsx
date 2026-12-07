@@ -239,6 +239,50 @@ const TRUNCATED_TEXT_EVENT: WireEvent = {
   payload: TRUNCATED_TEXT_PREFIX + TRUNCATED_TEXT_MARKER,
 };
 
+// [spring-ai-mcp-inspector PATCH] Truncation marker quoted inside the body
+// (refs #326 review): a tool result may quote the marker format verbatim, so
+// only the recorder-appended marker at the very end of the preview may feed
+// the badge. The quoted numbers differ from the terminal ones on purpose.
+const QUOTED_MARKER_TEXT = "…[truncated: prefix 7 of 11 bytes]";
+const TRUNCATED_QUOTED_PREFIX = `{"jsonrpc":"2.0","id":9,"result":{"log":"${QUOTED_MARKER_TEXT}"`;
+const TRUNCATED_QUOTED_MARKER = `…[truncated: prefix ${TRUNCATED_QUOTED_PREFIX.length} of ${TRUNCATED_ORIGINAL_BYTES} bytes]`;
+const TRUNCATED_QUOTED_EVENT: WireEvent = {
+  id: "evt-trunc-3",
+  correlationId: "corr-t3",
+  sessionId: "s-t",
+  type: "MCP_JSONRPC_RESPONSE",
+  timestamp: "2026-08-30T12:10:02.000Z",
+  truncated: true,
+  // No originalBodyBytes: the original size must come from the terminal
+  // marker too.
+  payload: {
+    jsonrpc: "2.0",
+    id: 9,
+    result: { content: [{ type: "text", text: "ok" }], isError: false },
+    bodyPreview: TRUNCATED_QUOTED_PREFIX + TRUNCATED_QUOTED_MARKER,
+  },
+};
+
+// A normal (untruncated) frame whose content merely quotes marker-like text:
+// no truncation metadata, no badge, no kept length.
+const QUOTED_NORMAL_EVENT: WireEvent = {
+  id: "evt-quoted-normal",
+  correlationId: "corr-q1",
+  sessionId: "s-q",
+  type: "MCP_JSONRPC_RESPONSE",
+  timestamp: "2026-08-30T12:10:03.000Z",
+  payload: {
+    jsonrpc: "2.0",
+    id: 10,
+    result: {
+      content: [
+        { type: "text", text: `log line: ${QUOTED_MARKER_TEXT} (verbatim)` },
+      ],
+      isError: false,
+    },
+  },
+};
+
 // [spring-ai-mcp-inspector PATCH] Timeline auth header tests (#316): ok/status
 // options let tests exercise non-OK timeline responses.
 function mockFetch(events: WireEvent[], options?: { ok?: boolean; status?: number }) {
@@ -937,6 +981,35 @@ describe("TimelineTab", () => {
       expect(screen.getAllByTestId("timeline-row")).toHaveLength(2),
     );
     expect(screen.queryByTestId("timeline-truncated-badge")).not.toBeInTheDocument();
+  });
+
+  // [spring-ai-mcp-inspector PATCH] Only the terminal recorder marker feeds
+  // the badge (refs #326 review): a capped frame whose body quotes
+  // marker-like text keeps the numbers of the marker appended at the very
+  // end of the preview.
+  it("reads the kept length from the terminal marker, not a marker quoted inside the body", async () => {
+    mockFetch([TRUNCATED_QUOTED_EVENT]);
+    renderTab();
+
+    await waitFor(() =>
+      expect(screen.getByTestId("timeline-truncated-badge")).toBeInTheDocument(),
+    );
+    expect(screen.getByTestId("timeline-truncated-badge")).toHaveAttribute(
+      "title",
+      `original size: ${TRUNCATED_ORIGINAL_BYTES} bytes, showing first ${TRUNCATED_QUOTED_PREFIX.length}`,
+    );
+  });
+
+  it("renders no truncated badge on a normal frame quoting marker-like text", async () => {
+    mockFetch([QUOTED_NORMAL_EVENT]);
+    renderTab();
+
+    await waitFor(() =>
+      expect(screen.getByTestId("timeline-row")).toBeInTheDocument(),
+    );
+    expect(
+      screen.queryByTestId("timeline-truncated-badge"),
+    ).not.toBeInTheDocument();
   });
 
   it("renders the stored prefix as plain text with the marker and never re-serializes the payload wrapper", async () => {
