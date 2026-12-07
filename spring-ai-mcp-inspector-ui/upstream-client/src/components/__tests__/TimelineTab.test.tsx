@@ -283,6 +283,22 @@ const QUOTED_NORMAL_EVENT: WireEvent = {
   },
 };
 
+// [spring-ai-mcp-inspector PATCH] Legacy non-object frame stored as a bare
+// string without truncation metadata (refs #326 review): an old core
+// recorded such text-node frames as-is, so the frame carries no truncated
+// flag at all. It must keep the plain JSON expanded view and render no
+// truncation badge, even though the payload is a string the truncation
+// helper could inspect.
+const LEGACY_TEXT_PAYLOAD = '{"jsonrpc":"2.0","id":3,"method":"ping"}';
+const LEGACY_TEXT_EVENT: WireEvent = {
+  id: "evt-legacy-text",
+  correlationId: "corr-l1",
+  sessionId: "s-t",
+  type: "MCP_JSONRPC_REQUEST",
+  timestamp: "2026-08-30T12:10:04.000Z",
+  payload: LEGACY_TEXT_PAYLOAD,
+};
+
 // [spring-ai-mcp-inspector PATCH] Timeline auth header tests (#316): ok/status
 // options let tests exercise non-OK timeline responses.
 function mockFetch(events: WireEvent[], options?: { ok?: boolean; status?: number }) {
@@ -981,6 +997,28 @@ describe("TimelineTab", () => {
       expect(screen.getAllByTestId("timeline-row")).toHaveLength(2),
     );
     expect(screen.queryByTestId("timeline-truncated-badge")).not.toBeInTheDocument();
+  });
+
+  it("renders a legacy string payload without truncation metadata as plain JSON with no badge", async () => {
+    mockFetch([LEGACY_TEXT_EVENT]);
+    renderTab();
+
+    await waitFor(() =>
+      expect(screen.getByTestId("timeline-row")).toBeInTheDocument(),
+    );
+    expect(
+      screen.queryByTestId("timeline-truncated-badge"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId("timeline-truncated-badge-narrow"),
+    ).not.toBeInTheDocument();
+    fireEvent.click(screen.getByTestId("timeline-row"));
+    expect(
+      screen.queryByTestId("timeline-truncated-body-text"),
+    ).not.toBeInTheDocument();
+    expect(screen.getByTestId("timeline-row").textContent).toContain(
+      JSON.stringify(LEGACY_TEXT_PAYLOAD, null, 2),
+    );
   });
 
   // [spring-ai-mcp-inspector PATCH] Only the terminal recorder marker feeds
