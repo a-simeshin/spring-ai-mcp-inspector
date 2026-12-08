@@ -21,6 +21,9 @@ type WireEvent = {
   type: string;
   timestamp: string;
   payload: Record<string, unknown> | null;
+  // [spring-ai-mcp-inspector PATCH] Stored-body cap metadata (#326).
+  truncated?: boolean | null;
+  originalBodyBytes?: number | null;
 };
 
 const APP_LOG_EVENT: WireEvent = {
@@ -195,6 +198,105 @@ const NO_ISERROR_RESPONSE_EVENT: WireEvent = {
       content: [{ type: "text", text: "ok" }],
     },
   },
+};
+
+// [spring-ai-mcp-inspector PATCH] Stored-body cap fixtures (#326): a capped
+// JSON-object frame keeps the classification members plus bodyPreview, a
+// capped non-object frame degrades to the preview text node alone. Small
+// synthetic ASCII prefixes keep these fixtures cheap and harmless (owner
+// scope, round 125: component checks on safe fixtures only); the marker
+// numbers match the fixture prefixes exactly.
+const TRUNCATED_ORIGINAL_BYTES = 4096;
+const TRUNCATED_OBJECT_PREFIX = '{"jsonrpc":"2.0","id":9,"result":{"content":[';
+const TRUNCATED_TEXT_PREFIX = "not-json-frame-prefix";
+const TRUNCATED_OBJECT_MARKER = `…[truncated: prefix ${TRUNCATED_OBJECT_PREFIX.length} of ${TRUNCATED_ORIGINAL_BYTES} bytes]`;
+const TRUNCATED_TEXT_MARKER = `…[truncated: prefix ${TRUNCATED_TEXT_PREFIX.length} of ${TRUNCATED_ORIGINAL_BYTES} bytes]`;
+
+const TRUNCATED_OBJECT_EVENT: WireEvent = {
+  id: "evt-trunc-1",
+  correlationId: "corr-t1",
+  sessionId: "s-t",
+  type: "MCP_JSONRPC_RESPONSE",
+  timestamp: "2026-08-30T12:10:00.000Z",
+  truncated: true,
+  originalBodyBytes: TRUNCATED_ORIGINAL_BYTES,
+  payload: {
+    jsonrpc: "2.0",
+    id: 9,
+    result: { content: [{ type: "text", text: "ok" }], isError: false },
+    bodyPreview: TRUNCATED_OBJECT_PREFIX + TRUNCATED_OBJECT_MARKER,
+  },
+};
+
+const TRUNCATED_TEXT_EVENT: WireEvent = {
+  id: "evt-trunc-2",
+  correlationId: "corr-t2",
+  sessionId: "s-t",
+  type: "MCP_JSONRPC_REQUEST",
+  timestamp: "2026-08-30T12:10:01.000Z",
+  truncated: true,
+  originalBodyBytes: TRUNCATED_ORIGINAL_BYTES,
+  payload: TRUNCATED_TEXT_PREFIX + TRUNCATED_TEXT_MARKER,
+};
+
+// [spring-ai-mcp-inspector PATCH] Truncation marker quoted inside the body
+// (refs #326 review): a tool result may quote the marker format verbatim, so
+// only the recorder-appended marker at the very end of the preview may feed
+// the badge. The quoted numbers differ from the terminal ones on purpose.
+const QUOTED_MARKER_TEXT = "…[truncated: prefix 7 of 11 bytes]";
+const TRUNCATED_QUOTED_PREFIX = `{"jsonrpc":"2.0","id":9,"result":{"log":"${QUOTED_MARKER_TEXT}"`;
+const TRUNCATED_QUOTED_MARKER = `…[truncated: prefix ${TRUNCATED_QUOTED_PREFIX.length} of ${TRUNCATED_ORIGINAL_BYTES} bytes]`;
+const TRUNCATED_QUOTED_EVENT: WireEvent = {
+  id: "evt-trunc-3",
+  correlationId: "corr-t3",
+  sessionId: "s-t",
+  type: "MCP_JSONRPC_RESPONSE",
+  timestamp: "2026-08-30T12:10:02.000Z",
+  truncated: true,
+  // No originalBodyBytes: the original size must come from the terminal
+  // marker too.
+  payload: {
+    jsonrpc: "2.0",
+    id: 9,
+    result: { content: [{ type: "text", text: "ok" }], isError: false },
+    bodyPreview: TRUNCATED_QUOTED_PREFIX + TRUNCATED_QUOTED_MARKER,
+  },
+};
+
+// A normal (untruncated) frame whose content merely quotes marker-like text:
+// no truncation metadata, no badge, no kept length.
+const QUOTED_NORMAL_EVENT: WireEvent = {
+  id: "evt-quoted-normal",
+  correlationId: "corr-q1",
+  sessionId: "s-q",
+  type: "MCP_JSONRPC_RESPONSE",
+  timestamp: "2026-08-30T12:10:03.000Z",
+  payload: {
+    jsonrpc: "2.0",
+    id: 10,
+    result: {
+      content: [
+        { type: "text", text: `log line: ${QUOTED_MARKER_TEXT} (verbatim)` },
+      ],
+      isError: false,
+    },
+  },
+};
+
+// [spring-ai-mcp-inspector PATCH] Legacy non-object frame stored as a bare
+// string without truncation metadata (refs #326 review): an old core
+// recorded such text-node frames as-is, so the frame carries no truncated
+// flag at all. It must keep the plain JSON expanded view and render no
+// truncation badge, even though the payload is a string the truncation
+// helper could inspect.
+const LEGACY_TEXT_PAYLOAD = '{"jsonrpc":"2.0","id":3,"method":"ping"}';
+const LEGACY_TEXT_EVENT: WireEvent = {
+  id: "evt-legacy-text",
+  correlationId: "corr-l1",
+  sessionId: "s-t",
+  type: "MCP_JSONRPC_REQUEST",
+  timestamp: "2026-08-30T12:10:04.000Z",
+  payload: LEGACY_TEXT_PAYLOAD,
 };
 
 // [spring-ai-mcp-inspector PATCH] Timeline auth header tests (#316): ok/status
@@ -853,6 +955,238 @@ describe("TimelineTab", () => {
     } finally {
       restoreScrollIntoView();
     }
+  });
+
+  // [spring-ai-mcp-inspector PATCH] Stored-body cap UI (#326): the badge, the
+  // raw-text body viewer and the exact-prefix copy button. Component checks
+  // on small synthetic fixtures only (owner scope, round 125).
+  it("renders the truncated badge with the original size tooltip on a capped object frame", async () => {
+    mockFetch([TRUNCATED_OBJECT_EVENT]);
+    renderTab();
+
+    await waitFor(() =>
+      expect(screen.getByTestId("timeline-truncated-badge")).toBeInTheDocument(),
+    );
+    expect(screen.getByTestId("timeline-truncated-badge")).toHaveAttribute(
+      "title",
+      `original size: ${TRUNCATED_ORIGINAL_BYTES} bytes, showing first ${TRUNCATED_OBJECT_PREFIX.length}`,
+    );
+  });
+
+  it("renders the truncated badge on a capped non-object frame stored as a text node", async () => {
+    mockFetch([TRUNCATED_TEXT_EVENT]);
+    renderTab();
+
+    await waitFor(() =>
+      expect(screen.getByTestId("timeline-truncated-badge")).toBeInTheDocument(),
+    );
+    expect(screen.getByTestId("timeline-truncated-badge")).toHaveAttribute(
+      "title",
+      `original size: ${TRUNCATED_ORIGINAL_BYTES} bytes, showing first ${TRUNCATED_TEXT_PREFIX.length}`,
+    );
+  });
+
+  it("renders no truncated badge without truncation metadata", async () => {
+    mockFetch([
+      REQUEST_EVENT,
+      { ...REQUEST_EVENT, id: "evt-untruncated", truncated: false },
+    ]);
+    renderTab();
+
+    await waitFor(() =>
+      expect(screen.getAllByTestId("timeline-row")).toHaveLength(2),
+    );
+    expect(screen.queryByTestId("timeline-truncated-badge")).not.toBeInTheDocument();
+  });
+
+  it("renders a legacy string payload without truncation metadata as plain JSON with no badge", async () => {
+    mockFetch([LEGACY_TEXT_EVENT]);
+    renderTab();
+
+    await waitFor(() =>
+      expect(screen.getByTestId("timeline-row")).toBeInTheDocument(),
+    );
+    expect(
+      screen.queryByTestId("timeline-truncated-badge"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId("timeline-truncated-badge-narrow"),
+    ).not.toBeInTheDocument();
+    fireEvent.click(screen.getByTestId("timeline-row"));
+    expect(
+      screen.queryByTestId("timeline-truncated-body-text"),
+    ).not.toBeInTheDocument();
+    expect(screen.getByTestId("timeline-row").textContent).toContain(
+      JSON.stringify(LEGACY_TEXT_PAYLOAD, null, 2),
+    );
+  });
+
+  // [spring-ai-mcp-inspector PATCH] Only the terminal recorder marker feeds
+  // the badge (refs #326 review): a capped frame whose body quotes
+  // marker-like text keeps the numbers of the marker appended at the very
+  // end of the preview.
+  it("reads the kept length from the terminal marker, not a marker quoted inside the body", async () => {
+    mockFetch([TRUNCATED_QUOTED_EVENT]);
+    renderTab();
+
+    await waitFor(() =>
+      expect(screen.getByTestId("timeline-truncated-badge")).toBeInTheDocument(),
+    );
+    expect(screen.getByTestId("timeline-truncated-badge")).toHaveAttribute(
+      "title",
+      `original size: ${TRUNCATED_ORIGINAL_BYTES} bytes, showing first ${TRUNCATED_QUOTED_PREFIX.length}`,
+    );
+  });
+
+  it("renders no truncated badge on a normal frame quoting marker-like text", async () => {
+    mockFetch([QUOTED_NORMAL_EVENT]);
+    renderTab();
+
+    await waitFor(() =>
+      expect(screen.getByTestId("timeline-row")).toBeInTheDocument(),
+    );
+    expect(
+      screen.queryByTestId("timeline-truncated-badge"),
+    ).not.toBeInTheDocument();
+  });
+
+  it("renders the stored prefix as plain text with the marker and never re-serializes the payload wrapper", async () => {
+    mockFetch([TRUNCATED_OBJECT_EVENT]);
+    renderTab();
+
+    await waitFor(() =>
+      expect(screen.getByTestId("timeline-row")).toBeInTheDocument(),
+    );
+    fireEvent.click(screen.getByTestId("timeline-row"));
+
+    const body = screen.getByTestId("timeline-truncated-body-text");
+    expect(body.textContent).toContain(TRUNCATED_OBJECT_MARKER);
+    expect(body.textContent!.startsWith(TRUNCATED_OBJECT_PREFIX)).toBe(true);
+    // The wrapper object (with bodyPreview) must not be pretty-printed as
+    // JSON: the capped body is not valid JSON and is shown as text.
+    expect(screen.queryByText(/bodyPreview/)).not.toBeInTheDocument();
+    // The text wraps inside the bounded detail area instead of blowing the
+    // layout horizontally.
+    expect(body.className).toContain("break-all");
+  });
+
+  it("copies exactly the stored prefix, marker included", async () => {
+    const writeText = jest.fn().mockResolvedValue(undefined);
+    (navigator as unknown as { clipboard: { writeText: jest.Mock } }).clipboard = {
+      writeText,
+    };
+    try {
+      mockFetch([TRUNCATED_OBJECT_EVENT]);
+      renderTab();
+
+      await waitFor(() =>
+        expect(screen.getByTestId("timeline-row")).toBeInTheDocument(),
+      );
+      fireEvent.click(screen.getByTestId("timeline-row"));
+      fireEvent.click(screen.getByTestId("timeline-truncated-copy"));
+
+      expect(writeText).toHaveBeenCalledTimes(1);
+      expect(writeText).toHaveBeenCalledWith(
+        TRUNCATED_OBJECT_PREFIX + TRUNCATED_OBJECT_MARKER,
+      );
+    } finally {
+      (navigator as unknown as { clipboard?: unknown }).clipboard = undefined;
+    }
+  });
+
+  it("reports copied only after the clipboard write promise resolves", async () => {
+    let resolveWrite!: () => void;
+    const writeText = jest
+      .fn()
+      .mockImplementation(
+        () =>
+          new Promise<void>((resolve) => {
+            resolveWrite = resolve;
+          }),
+      );
+    (navigator as unknown as { clipboard: { writeText: jest.Mock } }).clipboard = {
+      writeText,
+    };
+    try {
+      mockFetch([TRUNCATED_OBJECT_EVENT]);
+      renderTab();
+
+      await waitFor(() =>
+        expect(screen.getByTestId("timeline-row")).toBeInTheDocument(),
+      );
+      fireEvent.click(screen.getByTestId("timeline-row"));
+      const copy = screen.getByTestId("timeline-truncated-copy");
+      fireEvent.click(copy);
+
+      // navigator.clipboard.writeText returns a promise: before it resolves,
+      // the row must not report a successful copy.
+      expect(copy.textContent).toBe("copy");
+      resolveWrite();
+      await waitFor(() => expect(copy.textContent).toBe("copied"));
+    } finally {
+      (navigator as unknown as { clipboard?: unknown }).clipboard = undefined;
+    }
+  });
+
+  it("does not report a successful copy when the clipboard write is rejected", async () => {
+    const writeText = jest
+      .fn()
+      .mockRejectedValue(new Error("permission denied"));
+    (navigator as unknown as { clipboard: { writeText: jest.Mock } }).clipboard = {
+      writeText,
+    };
+    try {
+      mockFetch([TRUNCATED_OBJECT_EVENT]);
+      renderTab();
+
+      await waitFor(() =>
+        expect(screen.getByTestId("timeline-row")).toBeInTheDocument(),
+      );
+      fireEvent.click(screen.getByTestId("timeline-row"));
+      const copy = screen.getByTestId("timeline-truncated-copy");
+      fireEvent.click(copy);
+
+      // The rejected write takes the catch branch: the button keeps the
+      // copy label instead of reporting success.
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(copy.textContent).toBe("copy");
+    } finally {
+      (navigator as unknown as { clipboard?: unknown }).clipboard = undefined;
+    }
+  });
+
+  // [spring-ai-mcp-inspector PATCH] Narrow-viewport pin (#326): below the md
+  // breakpoint the collapsed row renders the truncation chip as its own
+  // full-width line (the inline flex child crops entirely at 375px next to
+  // the fixed timestamp and type cells); expanding replaces the chip with
+  // the stored-body block, which carries the same sizes in its heading.
+  // jsdom applies no media queries, so both chips are in the DOM here; the
+  // painted-at-375px proof is the live stand capture.
+  it("renders the truncation chip on its own narrow line while collapsed and drops it when expanded", async () => {
+    mockFetch([TRUNCATED_OBJECT_EVENT]);
+    renderTab();
+
+    await waitFor(() =>
+      expect(screen.getByTestId("timeline-row")).toBeInTheDocument(),
+    );
+    const narrow = screen.getByTestId("timeline-truncated-badge-narrow");
+    expect(narrow).toHaveTextContent("truncated");
+    expect(narrow).toHaveAttribute(
+      "title",
+      `original size: ${TRUNCATED_ORIGINAL_BYTES} bytes, showing first ${TRUNCATED_OBJECT_PREFIX.length}`,
+    );
+
+    fireEvent.click(screen.getByTestId("timeline-row"));
+    await waitFor(() =>
+      expect(screen.getByTestId("timeline-truncated-body")).toBeInTheDocument(),
+    );
+    expect(screen.queryByTestId("timeline-truncated-badge-narrow")).toBeNull();
+    // The desktop chip keeps its test id and stays in the DOM (jsdom renders
+    // both breakpoint variants; media queries only swap visibility).
+    expect(screen.getByTestId("timeline-truncated-badge")).toBeInTheDocument();
   });
 });
 

@@ -26,6 +26,11 @@ MCP Inspector UI `0.22.0`, Java 17+.
   `…[truncated: prefix X of N bytes]` marker, and the event carries
   `truncated`/`originalBodyBytes` metadata, so heavy tool results from
   remote MCP servers no longer park in the host heap (#468).
+- The Timeline UI reflects stored-body truncation: events recorded over
+  `timeline.max-body-bytes` render a `truncated` badge with a tooltip
+  carrying the original byte size and the kept prefix length, and the
+  expanded row shows the stored prefix as plain text with a copy button
+  for the exact stored prefix instead of a JSON re-render (#471).
 
 ### Fixes
 

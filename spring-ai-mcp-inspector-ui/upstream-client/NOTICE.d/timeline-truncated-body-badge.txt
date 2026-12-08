@@ -1,0 +1,29 @@
+src/components/TimelineTab.tsx — surface the stored-body cap of recorded
+timeline frames in the UI (issue #326). The upstream TimelineTab had no
+notion of the truncation metadata the traffic recorder now attaches:
+events whose recorded frame exceeded inspector.timeline.max-body-bytes
+carry truncated=true, originalBodyBytes, and a stored body that is a
+bare prefix plus the …[truncated: prefix X of N bytes] marker (the
+bodyPreview member on object frames, the preview text node alone for
+frames that were not JSON objects). Local changes: the TimelineEvent
+wire type mirrors the new optional fields; a capped row renders a
+truncated chip next to the event type with a tooltip "original size:
+N bytes, showing first X" (N from originalBodyBytes, X from the kept
+prefix length carried by the marker, UTF-8 byte length of the stored
+text as the defensive fallback); the expanded row renders the stored
+prefix as plain text with the marker visible and a copy button that
+copies exactly the stored prefix, never re-parsed or re-serialized as
+JSON; the copied state is set only after the clipboard write promise
+resolves, and a rejected write keeps the copy label (a denied
+permission cannot report a successful copy); events without the metadata render exactly as before. The prefix
+text wraps (break-all) inside the height-bounded detail area, so a
+full 64 KiB prefix cannot blow the row layout. From the md breakpoint up
+the chip sits inline in the collapsed row header; below md the inline
+flex child crops entirely next to the fixed timestamp and type cells,
+so the chip renders as its own full-width line while the row is
+collapsed (the session-error summary treatment) and the expanded body
+heading carries the same sizes. Covered by TimelineTab
+tests: badge and tooltip on object and text-node frames, absence on
+legacy and truncated=false events, raw-text viewer without wrapper
+re-serialization, exact-prefix copy, copied state gated on the promise
+resolution, no success report on rejection.
