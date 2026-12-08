@@ -49,6 +49,14 @@ public final class TimelineAppender extends AppenderBase<ILoggingEvent> {
 	private final TimelineService timelineService;
 
 	/**
+	 * Byte cap applied to the formatted message of a forwarded log event (issue #472). A
+	 * library logging an unbounded exception during a proxied session must not land the
+	 * full text in the timeline ring: the same budget family as the recorder path
+	 * ({@code spring.ai.mcp.inspector.timeline.max-body-bytes}) bounds it here.
+	 */
+	private final long maxBodyBytes;
+
+	/**
 	 * One-shot guard: first swallow writes a warning to the original stderr (captured at
 	 * construction time, before any {@link SystemErrOutSink} may have replaced it),
 	 * subsequent ones stay silent. Using the raw {@code FileDescriptor.err} is
@@ -64,7 +72,20 @@ public final class TimelineAppender extends AppenderBase<ILoggingEvent> {
 	 * @param timelineService the target timeline service (must not be {@code null})
 	 */
 	public TimelineAppender(final TimelineService timelineService) {
+		this(timelineService, McpTrafficRecorder.DEFAULT_MAX_BODY_BYTES);
+	}
+
+	/**
+	 * Creates a new appender that forwards events to the given service, bounding the
+	 * message and the throwable text with the given byte cap.
+	 * @param timelineService the target timeline service (must not be {@code null})
+	 * @param maxBodyBytes maximum stored message size in UTF-8 bytes; the throwable text
+	 * gets twice this budget (a full stack trace is routinely larger than the message it
+	 * belongs to)
+	 */
+	public TimelineAppender(final TimelineService timelineService, final long maxBodyBytes) {
 		this.timelineService = timelineService;
+		this.maxBodyBytes = maxBodyBytes;
 		this.originalErr = System.err;
 	}
 
@@ -79,9 +100,16 @@ public final class TimelineAppender extends AppenderBase<ILoggingEvent> {
 		final String level = (event.getLevel() != null) ? event.getLevel().toString() : "";
 		final String loggerName = (event.getLoggerName() != null) ? event.getLoggerName() : "";
 		final String threadName = (event.getThreadName() != null) ? event.getThreadName() : "";
-		final String message = (event.getFormattedMessage() != null) ? event.getFormattedMessage() : "";
+		// Both stored members go through the recorder's byte budget (issue
+		// #472). The throwable text gets twice the message budget: a full stack
+		// trace is routinely larger than the message it belongs to, and the top
+		// of the trace (which the leak detector matches on) stays inside the
+		// kept prefix.
+		final String message = BoundedCountingWriter
+			.boundedText((event.getFormattedMessage() != null) ? event.getFormattedMessage() : "", this.maxBodyBytes);
+		final String boundedThrowable = BoundedCountingWriter.boundedText(throwableStr, 2 * this.maxBodyBytes);
 		final TimelineEvent timelineEvent = TimelineEvent.createLogEvent(correlationId, level, loggerName, threadName,
-				message, throwableStr);
+				message, boundedThrowable);
 		try {
 			this.timelineService.append(timelineEvent);
 		}
