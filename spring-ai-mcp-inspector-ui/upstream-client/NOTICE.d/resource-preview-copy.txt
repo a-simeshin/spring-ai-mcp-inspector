@@ -1,0 +1,9 @@
+Resource preview clipboard action (issue #430)
+
+- spring-ai-mcp-inspector-ui/upstream-client/src/components/ResourcesTab.tsx
+  Offers Copy for each text item in the Resources preview. It writes the
+  decoded MCP text directly to the clipboard without rendering or JSON
+  reformatting, reports success or failure, and leaves binary previews alone.
+- spring-ai-mcp-inspector-ui/upstream-client/src/components/__tests__/ResourcesTab.test.tsx
+  Pins exact plain text, Markdown source, JSON source, and empty text; checks
+  mixed responses, clipboard rejection, and the unchanged PNG preview/download.
