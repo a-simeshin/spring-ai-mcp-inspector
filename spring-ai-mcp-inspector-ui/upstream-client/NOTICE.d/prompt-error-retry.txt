@@ -1,0 +1,8 @@
+spring-ai-mcp-inspector-ui/upstream-client/src/components/PromptsTab.tsx:
+Show a prompt request error without replacing the selected prompt's argument
+form. The user can correct a value and submit again without reselecting the
+prompt. A previous successful result is hidden while the error is displayed.
+
+spring-ai-mcp-inspector-ui/upstream-client/src/components/__tests__/PromptsTab.test.tsx:
+Verify the form stays mounted after a request error, preserves the required
+and optional values, and submits edited arguments on retry.

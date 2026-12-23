@@ -1986,8 +1986,8 @@ class InspectorUiIT {
 		@Test
 		@Story("Prompt error path")
 		@Severity(SeverityLevel.NORMAL)
-		@Description("A server-side prompts/get failure renders the destructive error alert with the JSON-RPC code and raises no uncaught browser console entries.")
-		@DisplayName("getPromptServerErrorShowsAlert: RPC code in UI, no uncaught console errors")
+		@Description("A failed prompts/get shows the RPC error and allows retry without reselecting the prompt or raising an uncaught error.")
+		@DisplayName("Get Prompt errors preserve the argument and allow retry without uncaught errors")
 		void getPrompt_serverError_showsAlertWithoutUncaughtConsoleErrors() {
 			// given
 			selectRow("alwaysFails");
@@ -1996,14 +1996,29 @@ class InspectorUiIT {
 							+ "cannot fill the `text` argument and fails here");
 			fillPromptArg("text", "anything");
 
-			// when
-			activePanel().$(byText("Get Prompt")).click();
+			SelenideElement argument = activePanel().$("[data-testid=combobox-trigger-text]");
+			SelenideElement getPrompt = activePanel().$(byText("Get Prompt"));
+			var failedGets = historyColumn().$$("[data-testid=history-item-error]").filterBy(text("prompts/get"));
+			int before = failedGets.size();
+			getPrompt.click();
 
-			// then: the destructive alert surfaces the RPC code and message...
-			activePanel().shouldHave(text("MCP error -32602"), Duration.ofSeconds(15));
+			SelenideElement error = activePanel().$("[data-testid=prompt-request-error]");
+			error.shouldHave(text("MCP error -32602"), Duration.ofSeconds(15));
+			argument.shouldBe(visible).shouldHave(exactText("anything"));
+			getPrompt.shouldBe(visible, Condition.enabled);
+			failedGets.shouldHave(CollectionCondition.size(before + 1));
 
-			// ...and the browser console has no uncaught (unhandledrejection)
-			// entries from the same request: an unhandledrejection from
+			// Retry from the same form, without clicking the prompt row again.
+			fillPromptArg("text", "corrected");
+			argument.shouldHave(exactText("corrected"));
+			getPrompt.click();
+			failedGets.shouldHave(CollectionCondition.size(before + 2), Duration.ofSeconds(15));
+			error.shouldHave(text("MCP error -32602"));
+			argument.shouldBe(visible).shouldHave(exactText("corrected"));
+			getPrompt.shouldBe(visible, Condition.enabled);
+
+			// The browser console has no uncaught (unhandledrejection)
+			// entries from either request: an unhandledrejection from
 			// inspector code logs as SEVERE "Uncaught (in promise) ...".
 			WebDriver driver = com.codeborne.selenide.WebDriverRunner.getWebDriver();
 			LogEntries entries = driver.manage().logs().get(LogType.BROWSER);
