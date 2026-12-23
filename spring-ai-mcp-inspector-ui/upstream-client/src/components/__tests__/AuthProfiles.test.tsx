@@ -8,6 +8,7 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import "@testing-library/jest-dom";
 import AuthProfiles from "../AuthProfiles";
+import { Toaster } from "@/components/ui/toaster";
 import { DEFAULT_INSPECTOR_CONFIG } from "@/lib/constants";
 import { InspectorConfig } from "@/lib/configurationTypes";
 import { getPendingAuthCodeFlow } from "@/lib/auth-profiles";
@@ -416,7 +417,26 @@ describe("AuthProfiles list / rename / delete (AC2)", () => {
     });
   });
 
+  // [spring-ai-mcp-inspector PATCH] Decline must not send a mutation request.
+  it("does not send DELETE or clear the active profile when deletion is declined", async () => {
+    const confirm = jest.spyOn(window, "confirm").mockReturnValue(false);
+    const { props } = renderPanel({
+      profiles: [{ profileId: "p-1", name: "Prod", type: "BEARER" }],
+      activeProfileId: "p-1",
+    });
+    await act(async () => {
+      fireEvent.click(await screen.findByTestId("auth-profile-delete-p-1"));
+    });
+    const fetchMock = global.fetch as jest.Mock;
+    expect(fetchMock.mock.calls.map(([, init]) => init?.method ?? "GET"))
+      .toEqual(["GET", "GET"]);
+    expect(props.onActiveProfileChange).not.toHaveBeenCalled();
+    expect(confirm).toHaveBeenCalledWith('Delete profile "Prod"?');
+  });
+
   it("deletes a profile via DELETE (path variable) and clears the active id", async () => {
+    jest.spyOn(window, "confirm").mockReturnValue(true);
+    render(<Toaster />);
     const fetchMock = global.fetch as jest.Mock;
     fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
       if (url === `${API_BASE}/auth-profile/prefill`) {
@@ -448,12 +468,14 @@ describe("AuthProfiles list / rename / delete (AC2)", () => {
     await waitFor(() => {
       expect(props.onActiveProfileChange).toHaveBeenCalledWith(null);
     });
+    expect(await screen.findByText('Profile "Prod" deleted.')).toBeInTheDocument();
   });
 
   // [spring-ai-mcp-inspector PATCH] Issue #432: deleting the profile currently
   // loaded in the editor resets the editor to create mode; a stale Update
   // against a deleted profile is no longer offered.
   it("resets the editor to create mode when the profile being edited is deleted (issue #432)", async () => {
+    jest.spyOn(window, "confirm").mockReturnValue(true);
     const fetchMock = global.fetch as jest.Mock;
     fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
       if (url === `${API_BASE}/auth-profile/prefill`) {
