@@ -21,8 +21,6 @@ import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import ch.qos.logback.classic.spi.ILoggingEvent;
-import ch.qos.logback.classic.spi.IThrowableProxy;
-import ch.qos.logback.classic.spi.ThrowableProxyUtil;
 import ch.qos.logback.core.AppenderBase;
 
 /**
@@ -96,7 +94,6 @@ public final class TimelineAppender extends AppenderBase<ILoggingEvent> {
 		}
 		final Map<String, String> mdc = event.getMDCPropertyMap();
 		final String correlationId = (mdc != null) ? mdc.get(MDC_CORRELATION_ID) : null;
-		final String throwableStr = extractThrowable(event.getThrowableProxy());
 		final String level = (event.getLevel() != null) ? event.getLevel().toString() : "";
 		final String loggerName = (event.getLoggerName() != null) ? event.getLoggerName() : "";
 		final String threadName = (event.getThreadName() != null) ? event.getThreadName() : "";
@@ -107,9 +104,8 @@ public final class TimelineAppender extends AppenderBase<ILoggingEvent> {
 		// kept prefix.
 		final String message = BoundedCountingWriter
 			.boundedText((event.getFormattedMessage() != null) ? event.getFormattedMessage() : "", this.maxBodyBytes);
-		final String boundedThrowable = BoundedCountingWriter.boundedText(throwableStr, 2 * this.maxBodyBytes);
 		final TimelineEvent timelineEvent = TimelineEvent.createLogEvent(correlationId, level, loggerName, threadName,
-				message, boundedThrowable);
+				message, BoundedThrowableText.of(event.getThrowableProxy(), 2 * this.maxBodyBytes));
 		try {
 			this.timelineService.append(timelineEvent);
 		}
@@ -123,13 +119,6 @@ public final class TimelineAppender extends AppenderBase<ILoggingEvent> {
 				this.originalErr.println("[TimelineAppender] timeline append failed; suppressing further warnings");
 			}
 		}
-	}
-
-	private static String extractThrowable(final IThrowableProxy proxy) {
-		if (proxy == null) {
-			return null;
-		}
-		return ThrowableProxyUtil.asString(proxy);
 	}
 
 }

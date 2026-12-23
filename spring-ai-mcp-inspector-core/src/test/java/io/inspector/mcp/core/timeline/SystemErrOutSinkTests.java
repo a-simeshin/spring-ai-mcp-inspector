@@ -17,6 +17,7 @@
 package io.inspector.mcp.core.timeline;
 
 import java.io.PrintStream;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -161,6 +162,59 @@ class SystemErrOutSinkTests {
 		}
 		// then — no exception propagated, capture didn't happen
 		assertThat(this.captured).isEmpty();
+	}
+
+	@Test
+	void printlnNull_preservesBothStreamsAndTheNextLine() {
+		// given
+		try (SystemErrOutSink sink = new SystemErrOutSink(this.timelineService)) {
+			// when
+			System.out.println((String) null);
+			System.out.println("out next");
+			System.err.println((String) null);
+			System.err.println("err next");
+		}
+		// then
+		assertThat(this.captured).extracting(TimelineEvent::message)
+			.containsExactly("null", "out next", "null", "err next");
+		assertThat(this.captured).extracting(TimelineEvent::loggerName)
+			.containsExactly("System.out", "System.out", "System.err", "System.err");
+	}
+
+	@Test
+	void writes_splitUtf8_keepsCodePointsAndExactChunkAndLineCounts() {
+		// given
+		final byte[] bytes = "_é😀b\n_".getBytes(StandardCharsets.UTF_8);
+		try (SystemErrOutSink sink = new SystemErrOutSink(this.timelineService, 5)) {
+			// when: split across single-byte and sliced array writes in both directions
+			System.out.write('a');
+			System.out.write(bytes[1]);
+			System.out.write(bytes, 2, 3);
+			System.out.write(bytes[5]);
+			System.out.write(bytes, 6, 3);
+			System.out.print("é\n");
+			System.err.write(bytes, 1, 1);
+			System.err.write(bytes, 2, 1);
+			System.err.write('\n');
+		}
+		// then
+		assertThat(this.captured).extracting(TimelineEvent::message)
+			.containsExactly("aé…[truncated: chunk 3 bytes shown; line continues]",
+					"😀b…[truncated: prefix 5 of 8 bytes]", "é", "é");
+	}
+
+	@Test
+	void println_codePointWiderThanBudget_countsItWithoutKeepingIt() {
+		// given
+		try (SystemErrOutSink sink = new SystemErrOutSink(this.timelineService, 3)) {
+			// when
+			System.err.println("a😀");
+			System.err.println("end");
+		}
+		// then
+		assertThat(this.captured).extracting(TimelineEvent::message)
+			.containsExactly("a…[truncated: chunk 1 bytes shown; line continues]", "…[truncated: prefix 0 of 5 bytes]",
+					"end");
 	}
 
 	@Test

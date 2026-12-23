@@ -18,6 +18,7 @@ package io.inspector.mcp.core.proxy;
 
 import java.io.IOException;
 import java.io.OutputStream;
+import java.lang.management.ManagementFactory;
 import java.net.InetSocketAddress;
 import java.net.URI;
 import java.net.http.HttpHeaders;
@@ -37,6 +38,7 @@ import ch.qos.logback.classic.Level;
 import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
+import com.sun.management.ThreadMXBean;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import io.modelcontextprotocol.client.transport.HttpRequestSnapshot;
@@ -58,6 +60,7 @@ import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.slf4j.LoggerFactory;
+import org.springframework.test.util.ReflectionTestUtils;
 import reactor.core.publisher.Mono;
 import reactor.core.publisher.Sinks;
 import reactor.test.StepVerifier;
@@ -1372,6 +1375,44 @@ class McpProxyTests {
 			final String logged = firstFormattedMessageContaining("notification send failed");
 			assertThat(logged).contains("notification notifications/initialized (" + frameBytes + " bytes)");
 			assertThat(logged).doesNotContain("f".repeat(64));
+		}
+
+		@Test
+		void frameSummary_largeIdentity_countsAllBytesWithoutConcatenatingIt() {
+			// given: keep the JSON fixture constant to measure identity growth
+			// independently
+			final ObjectNode raw = McpProxyTests.this.mapper.createObjectNode().put("jsonrpc", "2.0");
+			final String method = "a" + "😀".repeat(2048);
+			final String id = "é".repeat(4096);
+			// Both identities keep the same prefix; only the discarded suffix grows.
+			final McpSchema.JSONRPCRequest small = new McpSchema.JSONRPCRequest("2.0", "a" + "😀".repeat(512),
+					"é".repeat(256), null);
+			final McpSchema.JSONRPCRequest large = new McpSchema.JSONRPCRequest("2.0", method, id, null);
+			final int identityBytes = ("request " + method + " id=" + id).getBytes(StandardCharsets.UTF_8).length;
+			final int rawBytes = raw.toString().getBytes(StandardCharsets.UTF_8).length;
+			final ThreadMXBean allocations = (ThreadMXBean) ManagementFactory.getThreadMXBean();
+			// when
+			final long smallBytes = summaryAllocation(allocations, small, raw);
+			final long largeBytes = summaryAllocation(allocations, large, raw);
+			// then
+			assertThat(largeBytes).as("allocated bytes (small identity: %d)", smallBytes).isLessThan(smallBytes + 4096);
+			assertThat(summary(large, raw)).isEqualTo("request a" + "😀".repeat(253) + "…[truncated: prefix 1021 of "
+					+ identityBytes + " bytes] (" + rawBytes + " bytes)");
+		}
+
+		private static long summaryAllocation(final ThreadMXBean allocations, final McpSchema.JSONRPCRequest request,
+				final ObjectNode raw) {
+			long minimum = Long.MAX_VALUE;
+			for (int i = 0; i < 16; i++) {
+				final long before = allocations.getCurrentThreadAllocatedBytes();
+				summary(request, raw);
+				minimum = Math.min(minimum, allocations.getCurrentThreadAllocatedBytes() - before);
+			}
+			return minimum;
+		}
+
+		private static String summary(final McpSchema.JSONRPCRequest request, final ObjectNode raw) {
+			return ReflectionTestUtils.invokeMethod(McpProxy.class, "frameSummaryOf", request, raw);
 		}
 
 		@Test

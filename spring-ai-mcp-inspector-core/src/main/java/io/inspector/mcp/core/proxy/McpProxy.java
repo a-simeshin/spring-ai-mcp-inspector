@@ -629,25 +629,41 @@ public final class McpProxy {
 	 * @return the summary text
 	 */
 	private static String frameSummaryOf(final JSONRPCMessage typed, final JsonNode rawFrame) {
-		String identity = "message";
+		final BoundedCountingWriter identityWriter = new BoundedCountingWriter(
+				McpTrafficRecorder.MAX_METADATA_FIELD_BYTES);
 		if (typed instanceof McpSchema.JSONRPCRequest request) {
-			identity = "request " + request.method() + " id=" + request.id();
+			identityWriter.write("request ");
+			identityWriter.write(String.valueOf(request.method()));
+			identityWriter.write(" id=");
+			writeSummaryId(identityWriter, request.id());
 		}
 		else if (typed instanceof McpSchema.JSONRPCResponse response) {
-			identity = "response id=" + response.id();
+			identityWriter.write("response id=");
+			writeSummaryId(identityWriter, response.id());
 		}
 		else if (typed instanceof McpSchema.JSONRPCNotification notification) {
-			identity = "notification " + notification.method();
+			identityWriter.write("notification ");
+			identityWriter.write(String.valueOf(notification.method()));
 		}
-		identity = BoundedCountingWriter.boundedText(identity, McpTrafficRecorder.MAX_METADATA_FIELD_BYTES);
+		else {
+			identityWriter.write("message");
+		}
+		identityWriter.close();
+		final String identity = identityWriter.keptText() + (identityWriter.isOverBudget()
+				? BoundedCountingWriter.truncationMarker(identityWriter.keptBytes(), identityWriter.totalBytes()) : "");
 		try {
-			final BoundedCountingWriter out = new BoundedCountingWriter(McpTrafficRecorder.DEFAULT_MAX_BODY_BYTES);
+			final BoundedCountingWriter out = new BoundedCountingWriter(0);
 			NODE_TEXT_WRITER.writeValue(out, rawFrame);
 			return identity + " (" + out.totalBytes() + " bytes)";
 		}
 		catch (final Exception ex) {
 			return identity + " (size unavailable)";
 		}
+	}
+
+	private static void writeSummaryId(final BoundedCountingWriter out, final Object id) {
+		// JSON-RPC ids are scalar. Do not stringify a malformed container id.
+		out.write((id == null || id instanceof String || id instanceof Number) ? String.valueOf(id) : "<invalid>");
 	}
 
 	/**

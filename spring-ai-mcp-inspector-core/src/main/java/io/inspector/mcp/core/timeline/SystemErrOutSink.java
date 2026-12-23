@@ -18,6 +18,10 @@ package io.inspector.mcp.core.timeline;
 
 import java.io.ByteArrayOutputStream;
 import java.io.PrintStream;
+import java.nio.ByteBuffer;
+import java.nio.CharBuffer;
+import java.nio.charset.CharsetDecoder;
+import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -125,6 +129,15 @@ public final class SystemErrOutSink implements AutoCloseable {
 
 		private final StringBuilder lineBuffer;
 
+		// Decode at most one UTF-8 sequence at a time, retaining incomplete bytes across
+		// writes.
+		private final ByteBuffer pendingBytes = ByteBuffer.allocate(4);
+
+		private final CharBuffer decodedChars = CharBuffer.allocate(4);
+
+		private final CharsetDecoder decoder = StandardCharsets.UTF_8.newDecoder()
+			.onMalformedInput(CodingErrorAction.REPLACE);
+
 		/**
 		 * UTF-8 bytes retained in {@code lineBuffer} for the current chunk.
 		 */
@@ -148,7 +161,7 @@ public final class SystemErrOutSink implements AutoCloseable {
 		public void write(final int b) {
 			this.original.write(b);
 			synchronized (this.lineBuffer) {
-				appendCappedChar((char) b);
+				captureByte(b & 0xFF);
 			}
 		}
 
@@ -156,7 +169,9 @@ public final class SystemErrOutSink implements AutoCloseable {
 		public void write(final byte[] buf, final int off, final int len) {
 			this.original.write(buf, off, len);
 			synchronized (this.lineBuffer) {
-				appendCapped(new String(buf, off, len, StandardCharsets.UTF_8));
+				for (int i = off; i < off + len; i++) {
+					captureByte(buf[i] & 0xFF);
+				}
 			}
 		}
 
@@ -164,30 +179,42 @@ public final class SystemErrOutSink implements AutoCloseable {
 		public void println(final String x) {
 			this.original.println(x);
 			synchronized (this.lineBuffer) {
-				appendCapped(x);
-				appendCappedChar('\n');
+				if (this.pendingBytes.position() > 0) {
+					decodePending(true);
+					this.decoder.reset();
+				}
+				final String text = String.valueOf(x);
+				for (int i = 0; i < text.length();) {
+					final int codePoint = text.codePointAt(i);
+					i += Character.charCount(codePoint);
+					// PrintStream encodes an unpaired UTF-16 surrogate as '?'.
+					appendCappedChar((codePoint >= Character.MIN_SURROGATE && codePoint <= Character.MAX_SURROGATE)
+							? '?' : codePoint);
+				}
+				completeLine();
 			}
 		}
 
-		/**
-		 * Appends text code points into the line buffer, emitting a bounded chunk with a
-		 * continuation marker whenever the retained bytes would pass the sink's cap
-		 * (issue #472): a child process that streams output without a newline grows
-		 * neither the ring nor this buffer.
-		 * @param text the decoded text to append
-		 */
-		private void appendCapped(final String text) {
-			int i = 0;
-			while (i < text.length()) {
-				final int codePoint = text.codePointAt(i);
-				i += Character.charCount(codePoint);
-				if (codePoint == '\n') {
-					completeLine();
-				}
-				else {
-					appendCappedChar(codePoint);
-				}
+		private void captureByte(final int value) {
+			if (value < 0x80 && this.pendingBytes.position() == 0) {
+				appendCappedChar(value);
+				return;
 			}
+			this.pendingBytes.put((byte) value);
+			decodePending(false);
+		}
+
+		private void decodePending(final boolean endOfInput) {
+			this.pendingBytes.flip();
+			this.decoder.decode(this.pendingBytes, this.decodedChars, endOfInput);
+			this.pendingBytes.compact();
+			this.decodedChars.flip();
+			while (this.decodedChars.hasRemaining()) {
+				final int codePoint = Character.codePointAt(this.decodedChars, 0);
+				this.decodedChars.position(this.decodedChars.position() + Character.charCount(codePoint));
+				appendCappedChar(codePoint);
+			}
+			this.decodedChars.clear();
 		}
 
 		private void appendCappedChar(final int codePoint) {
@@ -196,12 +223,15 @@ public final class SystemErrOutSink implements AutoCloseable {
 				return;
 			}
 			final int width = BoundedCountingWriter.utf8ByteWidth(codePoint);
-			if (this.chunkBytes + width > SystemErrOutSink.this.maxChunkBytes) {
+			final long budget = SystemErrOutSink.this.maxChunkBytes;
+			this.lineBytes += width;
+			if (width > budget - this.chunkBytes) {
 				emitChunk();
 			}
-			this.lineBuffer.appendCodePoint(codePoint);
-			this.chunkBytes += width;
-			this.lineBytes += width;
+			if (width <= budget) {
+				this.lineBuffer.appendCodePoint(codePoint);
+				this.chunkBytes += width;
+			}
 		}
 
 		/**
