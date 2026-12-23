@@ -34,8 +34,9 @@ const IconDisplay = ({
 
   const sizeClass = sizeClasses[size];
 
+  // [spring-ai-mcp-inspector PATCH] #431: keep icon markup valid in app buttons.
   return (
-    <div className={`flex gap-1 ${className}`}>
+    <span className={`flex gap-1 ${className}`}>
       {icons.map((icon, index) => (
         <img
           key={index}
@@ -51,7 +52,7 @@ const IconDisplay = ({
           }}
         />
       ))}
-    </div>
+    </span>
   );
 };
 

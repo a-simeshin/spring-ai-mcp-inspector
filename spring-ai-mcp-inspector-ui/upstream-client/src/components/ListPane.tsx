@@ -10,6 +10,8 @@ type ListPaneProps<T> = {
   clearItems?: () => void;
   setSelectedItem: (item: T) => void;
   isSelected?: (item: T) => boolean;
+  // [spring-ai-mcp-inspector PATCH] #431: opt in to named native row buttons.
+  getItemButtonLabel?: (item: T) => string;
   renderItem: (item: T) => React.ReactNode;
   title: string;
   buttonText: string;
@@ -22,11 +24,13 @@ const ListPane = <T extends object>({
   clearItems,
   setSelectedItem,
   isSelected,
+  getItemButtonLabel,
   renderItem,
   title,
   buttonText,
   isButtonDisabled,
 }: ListPaneProps<T>) => {
+  const Row = getItemButtonLabel ? "button" : "div";
   const [searchQuery, setSearchQuery] = useState("");
   const [isSearchExpanded, setIsSearchExpanded] = useState(false);
   const searchInputRef = useRef<HTMLInputElement>(null);
@@ -138,25 +142,32 @@ const ListPane = <T extends object>({
               apply only to unselected rows, so they never paint over the
               marker, and the selected row carries aria-current="true" for
               assistive tech. */}
-          {filteredItems.map((item, index) => (
-            <div
-              key={index}
-              data-testid={`tool-row-${index}`}
-              aria-current={isSelected?.(item) ? true : undefined}
-              className={cn(
-                "flex items-center py-2 px-4 rounded cursor-pointer",
-                isSelected?.(item)
-                  ? "bg-muted"
-                  : "hover:bg-gray-50 dark:hover:bg-secondary",
-              )}
-              onClick={() => setSelectedItem(item)}
-            >
-              {/* [spring-ai-mcp-inspector PATCH] Tool row (#58): data-testid
-                  anchor (tool-row-<index>) for the Selenide row-selection
-                  test. */}
-              {renderItem(item)}
-            </div>
-          ))}
+          {filteredItems.map((item, index) => {
+            const label = getItemButtonLabel?.(item);
+            return (
+              <Row
+                key={label ?? index}
+                type={Row === "button" ? "button" : undefined}
+                data-testid={`tool-row-${index}`}
+                aria-label={label}
+                aria-current={isSelected?.(item) ? true : undefined}
+                className={cn(
+                  "flex items-center py-2 px-4 rounded cursor-pointer",
+                  Row === "button" &&
+                    "w-full text-left focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+                  isSelected?.(item)
+                    ? "bg-muted"
+                    : "hover:bg-gray-50 dark:hover:bg-secondary",
+                )}
+                onClick={() => setSelectedItem(item)}
+              >
+                {/* [spring-ai-mcp-inspector PATCH] Tool row (#58): data-testid
+                    anchor (tool-row-<index>) for the Selenide row-selection
+                    test. */}
+                {renderItem(item)}
+              </Row>
+            );
+          })}
           {filteredItems.length === 0 && searchQuery && items.length > 0 && (
             <div className="text-center py-4 text-muted-foreground">
               No items found matching &quot;{searchQuery}&quot;

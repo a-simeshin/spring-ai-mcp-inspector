@@ -424,22 +424,27 @@ const AppsTab = ({
             items={appTools}
             listItems={handleRefresh}
             setSelectedItem={handleSelectTool}
+            // [spring-ai-mcp-inspector PATCH] #431: expose named native app buttons.
+            getItemButtonLabel={(tool) => tool.name}
             renderItem={(tool) => {
               return (
-                <div className="flex items-start w-full gap-2">
-                  <div className="flex-shrink-0 mt-1">
+                <span className="flex items-start w-full gap-2">
+                  <span className="flex-shrink-0 mt-1">
                     <IconDisplay icons={(tool as WithIcons).icons} size="sm" />
-                  </div>
-                  <div className="flex flex-col flex-1 min-w-0">
+                  </span>
+                  <span className="flex flex-col flex-1 min-w-0">
                     <span className="truncate font-semibold">{tool.name}</span>
                     {tool.description && (
-                      <span className="text-sm text-gray-500 text-left line-clamp-2">
+                      <span className="text-sm text-muted-foreground text-left line-clamp-2">
                         {tool.description}
                       </span>
                     )}
-                  </div>
-                  <ChevronRight className="w-4 h-4 flex-shrink-0 text-gray-400 mt-1" />
-                </div>
+                  </span>
+                  <ChevronRight
+                    aria-hidden="true"
+                    className="w-4 h-4 flex-shrink-0 text-gray-400 mt-1"
+                  />
+                </span>
               );
             }}
             title="MCP Apps"

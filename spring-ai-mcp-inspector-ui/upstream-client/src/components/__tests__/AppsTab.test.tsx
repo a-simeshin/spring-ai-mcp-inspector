@@ -7,6 +7,7 @@ import {
   act,
 } from "@testing-library/react";
 import "@testing-library/jest-dom";
+import userEvent from "@testing-library/user-event";
 // [spring-ai-mcp-inspector PATCH] AppsTab test: malformed _meta.ui.resourceUri and ingress tests (#183, #199)
 import { describe, it, jest, beforeEach } from "@jest/globals";
 import AppsTab from "../AppsTab";
@@ -153,6 +154,34 @@ describe("AppsTab", () => {
     expect(mockListTools).toHaveBeenCalledTimes(1);
   });
 
+  // [spring-ai-mcp-inspector PATCH] #431: exercise native keyboard activation.
+  it.each([
+    ["Enter", "{Enter}", "weatherApp"],
+    ["Space", " ", "calendarApp"],
+  ])("should open the focused app with %s", async (_key, input, name) => {
+    const user = userEvent.setup();
+    renderAppsTab({
+      tools: [mockAppTool, { ...mockAppTool, name: "calendarApp" }],
+    });
+
+    screen.getByRole("button", { name: "Refresh Apps" }).focus();
+    const first = screen.getByRole("button", { name: "weatherApp" });
+    const second = screen.getByRole("button", { name: "calendarApp" });
+    await user.tab();
+    expect(first).toHaveFocus();
+    await user.tab();
+    expect(second).toHaveFocus();
+    if (name === "weatherApp") {
+      await user.tab({ shift: true });
+      expect(first).toHaveFocus();
+    }
+    expect(defaultProps.callTool).not.toHaveBeenCalled();
+    await user.keyboard(input);
+    expect(await screen.findByText(`Tool: ${name}`)).toBeInTheDocument();
+    expect(defaultProps.callTool).toHaveBeenCalledTimes(1);
+    expect(defaultProps.callTool).toHaveBeenCalledWith(name, {});
+  });
+
   it("should display error message when error prop is provided", () => {
     const errorMessage = "Failed to fetch tools";
     renderAppsTab({
@@ -185,7 +214,7 @@ describe("AppsTab", () => {
       callTool: mockCallTool,
     });
 
-    const appCard = screen.getByText("fieldsApp").closest("div");
+    const appCard = screen.getByRole("button", { name: "fieldsApp" });
     expect(appCard).toBeTruthy();
     fireEvent.click(appCard!);
 
@@ -215,7 +244,7 @@ describe("AppsTab", () => {
     });
 
     // Open the app
-    const appCard = screen.getByText("weatherApp").closest("div");
+    const appCard = screen.getByRole("button", { name: "weatherApp" });
     fireEvent.click(appCard!);
     await waitFor(() => {
       expect(screen.getByTestId("app-renderer")).toBeInTheDocument();
@@ -292,7 +321,7 @@ describe("AppsTab", () => {
     });
 
     // Select the app
-    const appCard = screen.getByText("weatherApp").closest("div");
+    const appCard = screen.getByRole("button", { name: "weatherApp" });
     fireEvent.click(appCard!);
     await waitFor(() => {
       expect(screen.getByTestId("app-renderer")).toBeInTheDocument();
@@ -315,7 +344,7 @@ describe("AppsTab", () => {
     });
 
     // Select the app
-    const appCard = screen.getByText("weatherApp").closest("div");
+    const appCard = screen.getByRole("button", { name: "weatherApp" });
     fireEvent.click(appCard!);
     await waitFor(() => {
       expect(screen.getByTestId("app-renderer")).toBeInTheDocument();
@@ -338,7 +367,7 @@ describe("AppsTab", () => {
     });
 
     // Select the app
-    const appCard = screen.getByText("weatherApp").closest("div");
+    const appCard = screen.getByRole("button", { name: "weatherApp" });
     fireEvent.click(appCard!);
 
     await waitFor(() => {
@@ -376,7 +405,7 @@ describe("AppsTab", () => {
     });
 
     // Select the app: with no input fields it opens immediately.
-    const appCard = screen.getByText("weatherApp").closest("div");
+    const appCard = screen.getByRole("button", { name: "weatherApp" });
     fireEvent.click(appCard!);
 
     await waitFor(() => {
@@ -397,7 +426,7 @@ describe("AppsTab", () => {
     });
 
     // Select the app
-    const appCard = screen.getByText("weatherApp").closest("div");
+    const appCard = screen.getByRole("button", { name: "weatherApp" });
     fireEvent.click(appCard!);
 
     await waitFor(() => {
@@ -422,7 +451,7 @@ describe("AppsTab", () => {
       tools: [mockAppTool],
     });
 
-    const appItem = screen.getByText("weatherApp").closest("div");
+    const appItem = screen.getByRole("button", { name: "weatherApp" });
     expect(appItem).toBeTruthy();
   });
 
@@ -432,7 +461,7 @@ describe("AppsTab", () => {
     });
 
     // Open the app
-    const appCard = screen.getByText("weatherApp").closest("div");
+    const appCard = screen.getByRole("button", { name: "weatherApp" });
     fireEvent.click(appCard!);
 
     await waitFor(() => {
