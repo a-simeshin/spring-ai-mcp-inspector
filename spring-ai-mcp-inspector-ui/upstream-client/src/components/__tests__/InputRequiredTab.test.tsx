@@ -93,11 +93,54 @@ const ariaInvalid = (testId: string): string | null => {
   return control.getAttribute("aria-invalid");
 };
 
+// [spring-ai-mcp-inspector PATCH] Pin the scroll target and motion preference (#464).
+const scrollIntoView = jest.fn();
+const matchMedia = jest.fn();
+Element.prototype.scrollIntoView = scrollIntoView;
+window.matchMedia = matchMedia;
+
 describe("InputRequiredTab (SEP-2322 panel)", () => {
   beforeEach(() => {
     mockOnSubmit.mockClear();
     mockOnCancel.mockClear();
+    scrollIntoView.mockClear();
+    matchMedia.mockReset().mockReturnValue({ matches: false });
   });
+
+  it.each([
+    [false, "smooth"],
+    [true, "instant"],
+  ])(
+    "reveals the invalid control on every failed Submit (reduced motion: %s)",
+    (reducedMotion, behavior) => {
+      matchMedia.mockImplementation((query) => ({
+        matches: reducedMotion && query === "(prefers-reduced-motion: reduce)",
+      }));
+      renderTab([schemaChain]);
+      const field = screen.getByTestId("input-request-req-1-field-seat");
+      const seat = inputInside("input-request-req-1-field-seat");
+      const submit = screen.getByTestId("input-required-submit");
+      expect(scrollIntoView).not.toHaveBeenCalled();
+
+      fireEvent.click(submit);
+      fireEvent.click(submit);
+      expect(scrollIntoView.mock.contexts).toEqual([seat, seat]);
+      expect(scrollIntoView.mock.calls).toEqual([
+        [{ block: "center", behavior }],
+        [{ block: "center", behavior }],
+      ]);
+      expect(field.nextElementSibling).toBe(
+        screen.getByTestId("input-required-validation-error"),
+      );
+      expect(mockOnSubmit).not.toHaveBeenCalled();
+
+      fireEvent.change(seat, { target: { value: "12A" } });
+      expect(screen.queryByTestId("input-required-validation-error")).toBeNull();
+      fireEvent.click(submit);
+      expect(scrollIntoView).toHaveBeenCalledTimes(2);
+      expect(mockOnSubmit).toHaveBeenCalledTimes(1);
+    },
+  );
 
   it("renders the empty state when no chains are pending", () => {
     renderTab([]);
