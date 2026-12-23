@@ -1,0 +1,15 @@
+Issue #431: Apps tab keyboard activation
+
+Files changed:
+- spring-ai-mcp-inspector-ui/upstream-client/src/components/AppsTab.tsx:
+  Name each app row by tool name and opt into native row buttons. Keep row
+  contents valid inside a button.
+- spring-ai-mcp-inspector-ui/upstream-client/src/components/ListPane.tsx:
+  Render opted-in rows as full-width buttons with a visible inset keyboard
+  focus ring. Keep the existing selection callback, search and row test IDs.
+- spring-ai-mcp-inspector-ui/upstream-client/src/components/IconDisplay.tsx:
+  Use a phrasing element for decorative row icons.
+- spring-ai-mcp-inspector-ui/upstream-client/src/components/__tests__/AppsTab.test.tsx:
+  Verify named buttons, Tab order and single activation with Enter and Space.
+- spring-ai-mcp-inspector-ui/upstream-client/src/components/__tests__/AppsTab.ingress.test.tsx:
+  Find app rows by their button role and accessible name.

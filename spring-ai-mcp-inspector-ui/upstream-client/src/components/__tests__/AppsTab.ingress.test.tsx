@@ -178,7 +178,7 @@ describe("AppsTab - traffic ingress bounding", () => {
       </Tabs>,
     );
 
-    const appCard = screen.getByText("trafficApp").closest("div");
+    const appCard = screen.getByRole("button", { name: "trafficApp" });
     fireEvent.click(appCard!);
 
     await waitFor(() => {
@@ -214,7 +214,7 @@ describe("AppsTab - traffic ingress bounding", () => {
       </Tabs>,
     );
 
-    const appCard = screen.getByText("trafficApp").closest("div");
+    const appCard = screen.getByRole("button", { name: "trafficApp" });
     fireEvent.click(appCard!);
 
     await waitFor(() => {
@@ -244,7 +244,7 @@ describe("AppsTab - traffic ingress bounding", () => {
       </Tabs>,
     );
 
-    const appCard = screen.getByText("trafficApp").closest("div");
+    const appCard = screen.getByRole("button", { name: "trafficApp" });
     fireEvent.click(appCard!);
 
     await waitFor(() => {
@@ -274,7 +274,7 @@ describe("AppsTab - traffic ingress bounding", () => {
       </Tabs>,
     );
 
-    const appCard = screen.getByText("trafficApp").closest("div");
+    const appCard = screen.getByRole("button", { name: "trafficApp" });
     fireEvent.click(appCard!);
 
     await waitFor(() => {
