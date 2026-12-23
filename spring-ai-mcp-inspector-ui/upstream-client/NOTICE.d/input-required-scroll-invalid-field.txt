@@ -1,0 +1,10 @@
+Input Required: reveal the invalid control on failed Submit (issue #464)
+
+Files:
+  spring-ai-mcp-inspector-ui/upstream-client/src/components/InputRequiredChain.tsx
+  spring-ai-mcp-inspector-ui/upstream-client/src/components/__tests__/InputRequiredTab.test.tsx
+
+Place the required-field error next to the marked control and scroll to that
+control on every failed Submit. Use instant scrolling for reduced motion.
+The regression tests check the scroll target, repeated Submit, motion settings,
+and clearing the error when the user corrects the field.

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { Fragment, type ReactNode, useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import {
   InputRequests,
@@ -20,7 +20,8 @@ import { JsonSchemaType } from "@/utils/jsonUtils";
 // validation marking (#373): a required field left empty fails Submit
 // with the inline message naming it and also marks the failing control
 // itself (aria-invalid plus a red highlight), so the field is
-// identifiable at a glance.
+// identifiable at a glance. On failed Submit, reveal the marked control and
+// its adjacent error together, respecting the reduced-motion preference (#464).
 
 export interface PendingInputChain {
   /** Client-side correlation id, stable across all rounds of the chain. */
@@ -195,6 +196,7 @@ const InputRequestForm = ({
   rawJson,
   invalidField,
   describedBy,
+  fieldError,
   onValueChange,
   onRawJsonChange,
 }: {
@@ -203,8 +205,9 @@ const InputRequestForm = ({
   schema: JsonSchemaType | null;
   values: Record<string, unknown>;
   rawJson: string;
-  invalidField: string | null;
+  invalidField: string | undefined;
   describedBy: string | undefined;
+  fieldError: ReactNode;
   onValueChange: (name: string, value: unknown) => void;
   onRawJsonChange: (text: string) => void;
 }) => {
@@ -232,19 +235,21 @@ const InputRequestForm = ({
             // the error id goes only to the control that is marked
             // aria-invalid: unrelated controls must not reference the
             // inline message
-            const invalid = invalidField === `${requestId}/${name}`;
+            const invalid = invalidField === name;
             return (
-              <FieldControl
-                key={name}
-                requestId={requestId}
-                name={name}
-                fieldSchema={fieldSchema}
-                required={required.has(name)}
-                value={values[name]}
-                invalid={invalid}
-                describedBy={invalid ? describedBy : undefined}
-                onChange={(value) => onValueChange(name, value)}
-              />
+              <Fragment key={name}>
+                <FieldControl
+                  requestId={requestId}
+                  name={name}
+                  fieldSchema={fieldSchema}
+                  required={required.has(name)}
+                  value={values[name]}
+                  invalid={invalid}
+                  describedBy={invalid ? describedBy : undefined}
+                  onChange={(value) => onValueChange(name, value)}
+                />
+                {invalid && fieldError}
+              </Fragment>
             );
           })}
         </div>
@@ -298,8 +303,23 @@ const InputRequiredChainCard = ({
   onCancel,
 }: InputRequiredChainProps) => {
   const [drafts, setDrafts] = useState<Record<string, RequestDraft>>({});
-  const [validationError, setValidationError] = useState<string | null>(null);
-  const [invalidField, setInvalidField] = useState<string | null>(null);
+  const [validationError, setValidationError] = useState<{
+    message: string;
+    field?: { requestId: string; name: string };
+  } | null>(null);
+  const cardRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!validationError?.field) return;
+    const control = cardRef.current?.querySelector('[aria-invalid="true"]');
+    const reduceMotion = window.matchMedia(
+      "(prefers-reduced-motion: reduce)",
+    ).matches;
+    control?.scrollIntoView({
+      block: "center",
+      behavior: reduceMotion ? "instant" : "smooth",
+    });
+  }, [validationError]);
 
   // A new round of the same chain can reuse request ids with fresh params:
   // re-derive the drafts (schemas included) whenever the round changes, while
@@ -323,7 +343,6 @@ const InputRequiredChainCard = ({
   };
 
   const handleSubmit = () => {
-    setInvalidField(null);
     const responses: InputResponses = {};
     for (const [requestId, request] of Object.entries(chain.requests)) {
       const draft = drafts[requestId] ?? draftOf(request);
@@ -332,8 +351,15 @@ const InputRequiredChainCard = ({
         for (const field of required) {
           const value = draft.values[field];
           if (value === undefined || value === null || value === "") {
-            setValidationError(`Required field missing: ${requestId}/${field}`);
-            setInvalidField(`${requestId}/${field}`);
+            setValidationError({
+              message: `Required field missing: ${requestId}/${field}`,
+              field: Object.prototype.hasOwnProperty.call(
+                draft.schema.properties,
+                field,
+              )
+                ? { requestId, name: field }
+                : undefined,
+            });
             return;
           }
         }
@@ -342,20 +368,28 @@ const InputRequiredChainCard = ({
         try {
           responses[requestId] = JSON.parse(draft.rawJson) as unknown;
         } catch {
-          setValidationError(
-            `Invalid JSON for request ${requestId}: expected a JSON value`,
-          );
+          setValidationError({
+            message: `Invalid JSON for request ${requestId}: expected a JSON value`,
+          });
           return;
         }
       }
     }
     setValidationError(null);
-    setInvalidField(null);
     onSubmit(chain, responses);
   };
 
   const validationErrorId =
     `input-required-validation-error-${chain.correlationId}`;
+  const errorMessage = validationError && (
+    <div
+      id={validationErrorId}
+      data-testid="input-required-validation-error"
+      className="p-3 bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded-md text-sm text-red-600 dark:text-red-400 break-words"
+    >
+      {validationError.message}
+    </div>
+  );
 
   const toolName =
     typeof chain.originalParams.name === "string"
@@ -364,6 +398,7 @@ const InputRequiredChainCard = ({
 
   return (
     <div
+      ref={cardRef}
       data-testid="input-required-chain"
       className="flex flex-col gap-3 p-4 border rounded-lg"
     >
@@ -393,6 +428,10 @@ const InputRequiredChainCard = ({
       <div className="space-y-2">
         {Object.entries(chain.requests).map(([requestId, request]) => {
           const draft = drafts[requestId] ?? draftOf(request);
+          const invalidField =
+            validationError?.field?.requestId === requestId
+              ? validationError.field.name
+              : undefined;
           return (
             <InputRequestForm
               key={`${chain.correlationId}-${chain.round}-${requestId}`}
@@ -402,15 +441,17 @@ const InputRequiredChainCard = ({
               values={draft.values}
               rawJson={draft.rawJson}
               invalidField={invalidField}
-              describedBy={
-                invalidField !== null ? validationErrorId : undefined
-              }
+              describedBy={validationErrorId}
+              fieldError={errorMessage}
               onValueChange={(name, value) => {
                 setDraft(requestId, {
                   values: { ...draft.values, [name]: value },
                 });
-                setInvalidField((prev) =>
-                  prev === `${requestId}/${name}` ? null : prev,
+                setValidationError((prev) =>
+                  prev?.field?.requestId === requestId &&
+                  prev.field.name === name
+                    ? null
+                    : prev,
                 );
               }}
               onRawJsonChange={(text) => setDraft(requestId, { rawJson: text })}
@@ -424,15 +465,7 @@ const InputRequiredChainCard = ({
           </p>
         )}
       </div>
-      {validationError && (
-        <div
-          id={validationErrorId}
-          data-testid="input-required-validation-error"
-          className="p-3 bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded-md text-sm text-red-600 dark:text-red-400"
-        >
-          {validationError}
-        </div>
-      )}
+      {!validationError?.field && errorMessage}
       <div className="flex space-x-2">
         <Button
           type="button"
