@@ -15,6 +15,7 @@ import { AlertCircle, ChevronRight, FileText, RefreshCw } from "lucide-react";
 import ListPane from "./ListPane";
 import { useEffect, useState } from "react";
 import { useCompletionState } from "@/lib/hooks/useCompletionState";
+import { toast } from "@/lib/hooks/useToast";
 import JsonView from "./JsonView";
 import MediaContentView from "./MediaContentView";
 import { UriTemplate } from "@modelcontextprotocol/sdk/shared/uriTemplate.js";
@@ -26,6 +27,16 @@ interface ContentItem {
   text?: string;
   blob?: string;
 }
+
+// [spring-ai-mcp-inspector PATCH] Copy the decoded resource text (#430).
+const copyResourceText = async (text: string) => {
+  try {
+    await navigator.clipboard.writeText(text);
+    toast({ title: "Resource text copied" });
+  } catch {
+    toast({ title: "Could not copy resource text", variant: "destructive" });
+  }
+};
 
 /**
  * Extracts the first content item from a ReadResourceResult and renders it
@@ -67,13 +78,25 @@ const ResourceContentRenderer = ({
     <div className="bg-gray-50 dark:bg-gray-800 p-4 rounded text-sm overflow-auto max-h-96 text-gray-900 dark:text-gray-100">
       {contents.map((item, idx) => {
         const isBinary = "blob" in item && typeof item.blob === "string";
+        const text = isBinary ? undefined : item.text;
         const fileName = item.uri?.split("/").pop();
         return (
           <div key={idx} className="mb-4">
+            {/* [spring-ai-mcp-inspector PATCH] Copy each text item before rendering can format it (#430). */}
+            {typeof text === "string" && (
+              <Button
+                className="mb-2"
+                variant="outline"
+                size="sm"
+                onClick={() => void copyResourceText(text)}
+              >
+                Copy
+              </Button>
+            )}
             <MediaContentView
               mimeType={item.mimeType}
               base64Data={isBinary ? item.blob : undefined}
-              text={!isBinary ? item.text : undefined}
+              text={text}
               alt={fileName || "Resource content"}
               filename={fileName}
             />

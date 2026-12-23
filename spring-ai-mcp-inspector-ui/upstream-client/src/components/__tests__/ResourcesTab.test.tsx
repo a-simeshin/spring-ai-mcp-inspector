@@ -1,10 +1,19 @@
-import { render, screen, fireEvent, within } from "@testing-library/react";
+import {
+  render,
+  screen,
+  fireEvent,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import "@testing-library/jest-dom";
+import { toast } from "@/lib/hooks/useToast";
 import { Tabs } from "../ui/tabs";
 import ResourcesTab from "../ResourcesTab";
 import { ResourceTemplate, Resource } from "@modelcontextprotocol/sdk/types.js";
 
 // Mock the hooks and components
+jest.mock("@/lib/hooks/useToast", () => ({ toast: jest.fn() }));
+
 jest.mock("@/lib/hooks/useCompletionState", () => ({
   useCompletionState: () => ({
     completions: {},
@@ -304,6 +313,100 @@ describe("ResourcesTab - Template Query Parameters", () => {
         "Select a resource or template from the list to view its contents",
       ),
     ).toBeInTheDocument();
+  });
+
+  // [spring-ai-mcp-inspector PATCH] Copy resource text without formatting (#430).
+  describe("Resource preview clipboard", () => {
+    const writeText = jest.fn().mockResolvedValue(undefined);
+
+    beforeEach(() => {
+      Object.defineProperty(navigator, "clipboard", {
+        configurable: true,
+        value: { writeText },
+      });
+    });
+
+    afterEach(() => {
+      Reflect.deleteProperty(navigator, "clipboard");
+    });
+
+    it.each([
+      ["text/plain", '  café "quoted"\nline\\n🧪\n\n'],
+      ["text/markdown", "# Heading\n\n**bold** and `code`\n"],
+      ["application/json", '{\n  "a": [1,  2], "b": "\\n"\n}\n'],
+      ["text/plain", ""],
+    ])("copies the exact %s content", async (mimeType, text) => {
+      renderResourcesTab({
+        selectedResource: mockResource,
+        resourceContent: {
+          contents: [{ uri: mockResource.uri, mimeType, text }],
+        },
+      });
+
+      fireEvent.click(screen.getByRole("button", { name: "Copy" }));
+
+      expect(writeText).toHaveBeenCalledTimes(1);
+      expect(writeText).toHaveBeenCalledWith(text);
+      await waitFor(() =>
+        expect(toast).toHaveBeenCalledWith({ title: "Resource text copied" }),
+      );
+    });
+
+    it("copies only the clicked text item in a mixed response", async () => {
+      renderResourcesTab({
+        selectedResource: mockResource,
+        resourceContent: {
+          contents: [
+            { uri: "test://one", text: "first" },
+            { uri: "test://blob", blob: "YWJj" },
+            { uri: "test://two", text: "second" },
+          ],
+        },
+      });
+
+      const buttons = screen.getAllByRole("button", { name: "Copy" });
+      expect(buttons).toHaveLength(2);
+      fireEvent.click(buttons[1]);
+
+      expect(writeText).toHaveBeenCalledTimes(1);
+      expect(writeText).toHaveBeenCalledWith("second");
+      await waitFor(() => expect(toast).toHaveBeenCalled());
+    });
+
+    it("reports clipboard failure without announcing success", async () => {
+      writeText.mockRejectedValueOnce(new Error("Permission denied"));
+      renderResourcesTab({
+        selectedResource: mockResource,
+        resourceContent: { contents: [{ uri: mockResource.uri, text: "text" }] },
+      });
+
+      fireEvent.click(screen.getByRole("button", { name: "Copy" }));
+
+      await waitFor(() =>
+        expect(toast).toHaveBeenCalledWith({
+          title: "Could not copy resource text",
+          variant: "destructive",
+        }),
+      );
+      expect(toast).toHaveBeenCalledTimes(1);
+    });
+
+    it("keeps the PNG image and download without offering Copy", () => {
+      renderResourcesTab({
+        selectedResource: mockResource,
+        resourceContent: {
+          contents: [{ uri: "test://logo.png", mimeType: "image/png", blob: "YWJj" }],
+        },
+      });
+
+      expect(
+        screen.queryByRole("button", { name: "Copy" }),
+      ).not.toBeInTheDocument();
+      expect(screen.getByRole("img", { name: "logo.png" })).toBeVisible();
+      expect(
+        screen.getByRole("link", { name: "Download logo.png" }),
+      ).toHaveAttribute("download", "logo.png");
+    });
   });
 
   describe("Responsive layout", () => {
