@@ -87,6 +87,40 @@ describe("PromptsTab", () => {
     );
   };
 
+  // [spring-ai-mcp-inspector PATCH] A failed request must not replace the form.
+  it("keeps the form mounted and resubmits edited arguments after an error", () => {
+    const getPrompt = jest.fn();
+    const { rerender } = renderPromptsTab({ selectedPrompt: mockPrompts[0], getPrompt });
+    const name = screen.getByTestId("combobox-name");
+    const suffix = screen.getByTestId("combobox-suffix");
+    const submit = screen.getByRole("button", { name: "Get Prompt" });
+    fireEvent.change(name, { target: { value: "Alice" } });
+    fireEvent.change(suffix, { target: { value: "!" } });
+    fireEvent.click(submit);
+    expect(getPrompt).toHaveBeenNthCalledWith(1, "greeting", { name: "Alice", suffix: "!" });
+
+    rerender(
+      <Tabs defaultValue="prompts">
+        <PromptsTab
+          {...defaultProps}
+          selectedPrompt={mockPrompts[0]}
+          getPrompt={getPrompt}
+          error="Invalid greeting argument"
+        />
+      </Tabs>,
+    );
+    expect(screen.getByRole("alert")).toHaveTextContent("Invalid greeting argument");
+    expect(screen.getByTestId("combobox-name")).toBe(name);
+    expect(name).toHaveValue("Alice");
+    expect(suffix).toHaveValue("!");
+    expect(submit).toBeVisible();
+    expect(submit).toBeEnabled();
+
+    fireEvent.change(name, { target: { value: "Bob" } });
+    fireEvent.click(submit);
+    expect(getPrompt).toHaveBeenNthCalledWith(2, "greeting", { name: "Bob", suffix: "!" });
+  });
+
   it("should disable Get Prompt on untouched form with required argument", () => {
     renderPromptsTab({ selectedPrompt: mockPrompts[0] });
 

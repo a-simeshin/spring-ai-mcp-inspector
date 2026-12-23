@@ -215,16 +215,19 @@ const PromptsTab = ({
               </h3>
             </div>
           </div>
-          <div className="p-4">
-            {error ? (
-              <Alert variant="destructive">
+          <div className="p-4 space-y-4">
+            {/* [spring-ai-mcp-inspector PATCH] Show request errors alongside the
+                selected prompt so its form stays mounted for an in-place retry. */}
+            {error && (
+              <Alert variant="destructive" data-testid="prompt-request-error">
                 <AlertCircle className="h-4 w-4" />
                 <AlertTitle>Error</AlertTitle>
                 <AlertDescription className="break-all">
                   {error}
                 </AlertDescription>
               </Alert>
-            ) : selectedPrompt ? (
+            )}
+            {selectedPrompt ? (
               <div className="space-y-4">
                 {selectedPrompt.description && (
                   <p className="text-sm text-gray-600 dark:text-gray-400">
@@ -294,11 +297,11 @@ const PromptsTab = ({
                 >
                   Get Prompt
                 </Button>
-                {promptContent && (
+                {!error && promptContent && (
                   <JsonView data={promptContent} withCopyButton={false} />
                 )}
               </div>
-            ) : (
+            ) : !error && (
               <Alert>
                 <AlertDescription>
                   Select a prompt from the list to view and use it
