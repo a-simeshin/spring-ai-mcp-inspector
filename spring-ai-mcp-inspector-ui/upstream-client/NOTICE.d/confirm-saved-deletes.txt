@@ -1,0 +1,18 @@
+Issue #476: confirm deletion of saved connections and auth profiles.
+
+spring-ai-mcp-inspector-ui/upstream-client/src/App.tsx
+  Confirm before deleting a saved connection, clearing its history bucket,
+  or changing the active connection. Name the history loss and identify the
+  active saved connection in the prompt when applicable. Show a named toast
+  after deletion.
+spring-ai-mcp-inspector-ui/upstream-client/src/components/AuthProfiles.tsx
+  Confirm before sending the DELETE request or changing the editor and active
+  profile. Show a named toast only after the DELETE request succeeds.
+spring-ai-mcp-inspector-ui/upstream-client/src/__tests__/App.savedConnections.test.tsx
+  Check that declining preserves storage and the active association, and that
+  accepting removes only the target connection and history and shows a toast.
+spring-ai-mcp-inspector-ui/upstream-client/src/__tests__/App.transportScoping.test.tsx
+  Accept confirmation in the existing connection history deletion tests.
+spring-ai-mcp-inspector-ui/upstream-client/src/components/__tests__/AuthProfiles.test.tsx
+  Verify no DELETE request on decline, the named toast on success, and the
+  existing editor reset after a confirmed delete.

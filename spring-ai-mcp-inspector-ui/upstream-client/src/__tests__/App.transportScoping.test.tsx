@@ -1047,6 +1047,8 @@ describe("App - activeConnectionId survives reload (owner review 2026-11-13)", (
   });
 
   test("deleting the active saved connection clears its bucket and the association", async () => {
+    // [spring-ai-mcp-inspector PATCH] Exercise the confirmed delete path.
+    jest.spyOn(window, "confirm").mockReturnValue(true);
     localStorage.clear();
     const savedId = seedSavedConnection(
       "Team Server",
@@ -1207,6 +1209,8 @@ describe("App - saved association tracks the form endpoint (owner review 2026-11
   });
 
   test("deleting the selected connection during its live session does not recreate its bucket", async () => {
+    // [spring-ai-mcp-inspector PATCH] Exercise the confirmed delete path.
+    jest.spyOn(window, "confirm").mockReturnValue(true);
     localStorage.clear();
     const savedId = seedSavedConnection(
       "Team Server",

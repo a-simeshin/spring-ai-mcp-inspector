@@ -18,6 +18,7 @@ import {
   saveConnection,
   stripSecrets,
 } from "../lib/savedConnections";
+import { appendHistory, HISTORY_KEY, loadHistory } from "../lib/persistentHistory";
 import type { SavedConnection } from "../lib/types/savedConnection";
 import { TooltipProvider } from "@/components/ui/tooltip";
 // [spring-ai-mcp-inspector PATCH] Rendered next to App so the
@@ -131,7 +132,7 @@ describe("App saved connections integration", () => {
   });
 
   afterEach(() => {
-    jest.clearAllMocks();
+    jest.restoreAllMocks();
   });
 
   it("saves a connection and verifies it appears in localStorage", async () => {
@@ -424,6 +425,51 @@ describe("App saved connections integration", () => {
     expect(stored.connections[0].url).toBe("http://localhost:3001/sse");
 
     mockConfirm.mockRestore();
+  });
+
+  // [spring-ai-mcp-inspector PATCH] A declined delete must not write either store.
+  it("preserves the active saved connection and its history until deletion is confirmed", async () => {
+    const first = seedConnection();
+    const other = saveConnection({ ...first, name: "other" });
+    localStorage.setItem("lastActiveConnectionId", first.id);
+    appendHistory(first.id, { request: "{}", at: 1000 });
+    appendHistory(other.id, { request: "{}", at: 2000 });
+    const confirm = jest.spyOn(window, "confirm").mockReturnValue(false);
+
+    render(
+      <TooltipProvider>
+        <App />
+        <Toaster />
+      </TooltipProvider>,
+    );
+    const deleteButton = await screen.findByTestId(`delete-saved-connection-${first.id}`);
+    const connectionsBefore = localStorage.getItem(SAVED_CONNECTIONS_KEY);
+    const historyBefore = localStorage.getItem(HISTORY_KEY);
+    const setItem = jest.spyOn(Storage.prototype, "setItem");
+    const removeItem = jest.spyOn(Storage.prototype, "removeItem");
+
+    fireEvent.click(deleteButton);
+
+    expect(localStorage.getItem(SAVED_CONNECTIONS_KEY)).toBe(connectionsBefore);
+    expect(localStorage.getItem(HISTORY_KEY)).toBe(historyBefore);
+    expect(localStorage.getItem("lastActiveConnectionId")).toBe(first.id);
+    expect(setItem.mock.calls.filter(([key]) =>
+      [SAVED_CONNECTIONS_KEY, HISTORY_KEY, "lastActiveConnectionId"].includes(key),
+    )).toEqual([]);
+    expect(removeItem).not.toHaveBeenCalledWith("lastActiveConnectionId");
+    expect(deleteButton).toBeInTheDocument();
+    expect(confirm).toHaveBeenCalledWith('Delete connection "first"? Its stored history will also be removed. This is the active saved connection.');
+    expect(screen.queryByText('Connection "first" deleted.')).not.toBeInTheDocument();
+
+    confirm.mockReturnValue(true);
+    fireEvent.click(deleteButton);
+
+    expect(deleteButton).not.toBeInTheDocument();
+    expect(screen.getByTestId(`saved-connection-${other.id}`)).toBeInTheDocument();
+    expect(loadHistory(first.id)).toEqual([]);
+    expect(loadHistory(other.id)).toHaveLength(1);
+    expect(localStorage.getItem("lastActiveConnectionId")).toBeNull();
+    expect(await screen.findByText('Connection "first" deleted.')).toBeInTheDocument();
   });
 
   it("replaces the active entry after accepted confirmation and shows a replacement toast", async () => {

@@ -333,7 +333,12 @@ const AuthProfiles = ({
   };
 
   const handleDelete = async (summary: AuthProfileSummary) => {
-    if (!summary.profileId) {
+    // [spring-ai-mcp-inspector PATCH] Issue #476: cancel before sending DELETE
+    // or changing the active profile and editor.
+    if (
+      !summary.profileId ||
+      !window.confirm(`Delete profile "${summary.name}"?`)
+    ) {
       return;
     }
     try {
@@ -354,6 +359,11 @@ const AuthProfiles = ({
         setDraft(draftTemplate(draft.type));
         setTouched(false);
       }
+      toast({
+        title: "Auth Profile",
+        description: `Profile "${summary.name}" deleted.`,
+        variant: "default",
+      });
       await refreshProfiles();
     } catch (err) {
       notifyError(err instanceof Error ? err.message : String(err));

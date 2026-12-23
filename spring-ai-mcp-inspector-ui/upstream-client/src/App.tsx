@@ -929,13 +929,26 @@ const App = () => {
 
   const handleDeleteConnection = useCallback(
     (id: string) => {
+      // [spring-ai-mcp-inspector PATCH] Issue #476: confirm before changing
+      // either store or clearing the active association.
+      const connection = savedConnections.find((entry) => entry.id === id);
+      if (!connection) {
+        return;
+      }
+      const isActive = activeConnectionId === id;
+      const prompt = `Delete connection "${connection.name}"? Its stored history will also be removed.`;
+      if (
+        !window.confirm(isActive ? `${prompt} This is the active saved connection.` : prompt)
+      ) {
+        return;
+      }
       deleteSavedConnection(id);
       // [spring-ai-mcp-inspector PATCH] Also drop the deleted connection's
       // history bucket (owner review on PR #218, 2026-11-13): previously
       // the request/response bodies stayed in localStorage until LRU
       // eviction.
       clearHistory(id);
-      if (activeConnectionId === id) {
+      if (isActive) {
         setActiveConnectionId(undefined);
       }
       // [spring-ai-mcp-inspector PATCH] Owner review minor on PR #218,
@@ -949,8 +962,13 @@ const App = () => {
         setActiveHistoryConnectionId(undefined);
       }
       setSavedConnections(loadSavedConnections());
+      toast({
+        title: "Saved Connection",
+        description: `Connection "${connection.name}" deleted.`,
+        variant: "default",
+      });
     },
-    [activeConnectionId, activeHistoryConnectionId],
+    [savedConnections, activeConnectionId, activeHistoryConnectionId, toast],
   );
 
   // [spring-ai-mcp-inspector PATCH] Stale auth-profile bindings (issue #267):
