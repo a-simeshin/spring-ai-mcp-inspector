@@ -1,0 +1,13 @@
+src/components/TimelineTab.tsx, src/components/__tests__/TimelineTab.test.tsx:
+timeline render byte-cap parity (issue #472, GHSA-9w48-x22j-rrm7 follow-up).
+The APP_LOG collapsed row label and the plain JSON expanded view clamp rendered
+strings to the recorder's preview budget (the timeline max-body-bytes default,
+64 KiB) on a UTF-8 character boundary, at render time, so the browser never
+paints unbounded client-held text; any future copy path over the rendered text
+inherits the same bound. Clamped surfaces: payload.message in the row label;
+message/throwable members and bare string payloads (a truncated non-object
+frame degrades to a preview string) in the expanded plain JSON view. Each clamp
+appends the same "…[truncated: prefix X of N bytes]" marker the server recorder
+writes into bodyPreview. Server-capped payloads (MCP frames, classification
+members) pass through unchanged. PATCH marker [spring-ai-mcp-inspector PATCH]
+applied to TimelineTab.tsx.

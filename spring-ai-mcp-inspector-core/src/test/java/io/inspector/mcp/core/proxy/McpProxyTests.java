@@ -18,6 +18,7 @@ package io.inspector.mcp.core.proxy;
 
 import java.io.IOException;
 import java.io.OutputStream;
+import java.lang.management.ManagementFactory;
 import java.net.InetSocketAddress;
 import java.net.URI;
 import java.net.http.HttpHeaders;
@@ -33,6 +34,11 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.function.Function;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
+import com.sun.management.ThreadMXBean;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import io.modelcontextprotocol.client.transport.HttpRequestSnapshot;
@@ -53,11 +59,14 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.slf4j.LoggerFactory;
+import org.springframework.test.util.ReflectionTestUtils;
 import reactor.core.publisher.Mono;
 import reactor.core.publisher.Sinks;
 import reactor.test.StepVerifier;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import io.inspector.mcp.core.auth.AuthProfileStore;
 import io.inspector.mcp.core.auth.OAuth2ClientCredentialsTokenManager;
@@ -1286,6 +1295,199 @@ class McpProxyTests {
 			try (OutputStream out = exchange.getResponseBody()) {
 				out.write(response);
 			}
+		}
+
+	}
+
+	@Nested
+	@DisplayName("frame log summaries (issue #472)")
+	class FrameLogSummaries {
+
+		private Logger logbackLogger;
+
+		private ListAppender<ILoggingEvent> logCapture;
+
+		private Level originalLevel;
+
+		@BeforeEach
+		void captureProxyLogs() {
+			this.logbackLogger = (Logger) LoggerFactory.getLogger(McpProxy.class);
+			this.logCapture = new ListAppender<>();
+			this.logCapture.start();
+			this.logbackLogger.addAppender(this.logCapture);
+			this.originalLevel = this.logbackLogger.getLevel();
+			this.logbackLogger.setLevel(Level.DEBUG);
+		}
+
+		@AfterEach
+		void releaseProxyLogs() {
+			this.logbackLogger.detachAppender(this.logCapture);
+			this.logbackLogger.setLevel(this.originalLevel);
+		}
+
+		@Test
+		@Story("Proxy logs stay bounded")
+		@Severity(SeverityLevel.NORMAL)
+		@Description("a DEBUG relay line carries a frame summary (kind, method, id, byte size), never the full frame text")
+		void debugRelayLogsCarryFrameSummaryNotFrameText() throws Exception {
+			// given
+			given(McpProxyTests.this.transport.connect(any())).willReturn(Mono.empty());
+			given(McpProxyTests.this.transport.sendMessage(any())).willReturn(Mono.empty());
+			McpProxyTests.this.proxy.start(McpProxyTests.this.session);
+			final ObjectNode frame = McpProxyTests.this.mapper.createObjectNode()
+				.put("jsonrpc", "2.0")
+				.put("id", 7)
+				.put("method", "tools/list");
+			frame.putObject("params").put("filler", "f".repeat(5000));
+			final int frameBytes = frame.toString().getBytes(StandardCharsets.UTF_8).length;
+
+			// when
+			McpProxyTests.this.browserToTarget.tryEmitNext(frame);
+
+			// then: the relay log line quotes the summary, not the frame text
+			awaitLogMessage("forwarding frame (awaiting gate)", 2000);
+			final String logged = firstFormattedMessageContaining("forwarding frame (awaiting gate)");
+			assertThat(logged).contains("request tools/list id=7 (" + frameBytes + " bytes)");
+			assertThat(logged).doesNotContain("f".repeat(64));
+		}
+
+		@Test
+		@Story("Proxy logs stay bounded")
+		@Severity(SeverityLevel.NORMAL)
+		@Description("a failed notification send logs the frame summary at WARN (which passes the default INFO level), never the full frame text")
+		void notificationSendFailureLogsFrameSummaryNotFrameText() throws Exception {
+			// given: every upstream send fails immediately with a non-timeout error
+			given(McpProxyTests.this.transport.connect(any())).willReturn(Mono.empty());
+			given(McpProxyTests.this.transport.sendMessage(any()))
+				.willReturn(Mono.error(new IllegalStateException("boom")));
+			McpProxyTests.this.proxy.start(McpProxyTests.this.session);
+			final ObjectNode frame = McpProxyTests.this.mapper.createObjectNode()
+				.put("jsonrpc", "2.0")
+				.put("method", "notifications/initialized");
+			frame.putObject("params").put("filler", "f".repeat(5000));
+			final int frameBytes = frame.toString().getBytes(StandardCharsets.UTF_8).length;
+
+			// when
+			McpProxyTests.this.browserToTarget.tryEmitNext(frame);
+
+			// then: the WARN carries the summary, not the frame text
+			awaitLogMessage("notification send failed", 2000);
+			final String logged = firstFormattedMessageContaining("notification send failed");
+			assertThat(logged).contains("notification notifications/initialized (" + frameBytes + " bytes)");
+			assertThat(logged).doesNotContain("f".repeat(64));
+		}
+
+		@Test
+		void frameSummary_largeIdentity_countsAllBytesWithoutConcatenatingIt() {
+			// given: keep the JSON fixture constant to measure identity growth
+			// independently
+			final ObjectNode raw = McpProxyTests.this.mapper.createObjectNode().put("jsonrpc", "2.0");
+			final String method = "a" + "😀".repeat(2048);
+			final String id = "é".repeat(4096);
+			// Both identities keep the same prefix; only the discarded suffix grows.
+			final McpSchema.JSONRPCRequest small = new McpSchema.JSONRPCRequest("2.0", "a" + "😀".repeat(512),
+					"é".repeat(256), null);
+			final McpSchema.JSONRPCRequest large = new McpSchema.JSONRPCRequest("2.0", method, id, null);
+			final int identityBytes = ("request " + method + " id=" + id).getBytes(StandardCharsets.UTF_8).length;
+			final int rawBytes = raw.toString().getBytes(StandardCharsets.UTF_8).length;
+			final ThreadMXBean allocations = (ThreadMXBean) ManagementFactory.getThreadMXBean();
+			// when
+			final long smallBytes = summaryAllocation(allocations, small, raw);
+			final long largeBytes = summaryAllocation(allocations, large, raw);
+			// then
+			assertThat(largeBytes).as("allocated bytes (small identity: %d)", smallBytes).isLessThan(smallBytes + 4096);
+			assertThat(summary(large, raw)).isEqualTo("request a" + "😀".repeat(253) + "…[truncated: prefix 1021 of "
+					+ identityBytes + " bytes] (" + rawBytes + " bytes)");
+		}
+
+		private static long summaryAllocation(final ThreadMXBean allocations, final McpSchema.JSONRPCRequest request,
+				final ObjectNode raw) {
+			long minimum = Long.MAX_VALUE;
+			for (int i = 0; i < 16; i++) {
+				final long before = allocations.getCurrentThreadAllocatedBytes();
+				summary(request, raw);
+				minimum = Math.min(minimum, allocations.getCurrentThreadAllocatedBytes() - before);
+			}
+			return minimum;
+		}
+
+		private static String summary(final McpSchema.JSONRPCRequest request, final ObjectNode raw) {
+			return ReflectionTestUtils.invokeMethod(McpProxy.class, "frameSummaryOf", request, raw);
+		}
+
+		@Test
+		@Story("Proxy logs stay bounded")
+		@Severity(SeverityLevel.NORMAL)
+		@Description("a DEBUG relay line caps oversized identity members (method, string id) at the recorder metadata bound; the truncation marker preserves the original size")
+		void oversizedRequestMethodAndIdAreCappedInRelayLogLine() throws Exception {
+			// given
+			given(McpProxyTests.this.transport.connect(any())).willReturn(Mono.empty());
+			given(McpProxyTests.this.transport.sendMessage(any())).willReturn(Mono.empty());
+			McpProxyTests.this.proxy.start(McpProxyTests.this.session);
+			final String oversizedMethod = "tools/call/" + "m".repeat(70000);
+			final String oversizedId = "i".repeat(70000);
+			final ObjectNode frame = McpProxyTests.this.mapper.createObjectNode()
+				.put("jsonrpc", "2.0")
+				.put("id", oversizedId)
+				.put("method", oversizedMethod);
+			final int identityBytes = ("request " + oversizedMethod + " id=" + oversizedId)
+				.getBytes(StandardCharsets.UTF_8).length;
+
+			// when
+			McpProxyTests.this.browserToTarget.tryEmitNext(frame);
+
+			// then: the relay line stays bounded and the marker quotes the original size
+			awaitLogMessage("forwarding frame (awaiting gate)", 2000);
+			final String logged = firstFormattedMessageContaining("forwarding frame (awaiting gate)");
+			assertThat(logged.length()).isLessThan(2000);
+			assertThat(logged).contains("[truncated: prefix 1024 of " + identityBytes + " bytes]");
+			assertThat(logged).doesNotContain(oversizedMethod);
+			assertThat(logged).doesNotContain(oversizedId);
+		}
+
+		@Test
+		@Story("Proxy logs stay bounded")
+		@Severity(SeverityLevel.NORMAL)
+		@Description("a failed notification send caps an oversized method in the WARN line (default INFO level) at the recorder metadata bound; the truncation marker preserves the original size")
+		void oversizedNotificationMethodIsCappedInFailedSendWarnLine() throws Exception {
+			// given: every upstream send fails immediately with a non-timeout error
+			given(McpProxyTests.this.transport.connect(any())).willReturn(Mono.empty());
+			given(McpProxyTests.this.transport.sendMessage(any()))
+				.willReturn(Mono.error(new IllegalStateException("boom")));
+			McpProxyTests.this.proxy.start(McpProxyTests.this.session);
+			final String oversizedMethod = "notifications/oversized-" + "n".repeat(70000);
+			final ObjectNode frame = McpProxyTests.this.mapper.createObjectNode()
+				.put("jsonrpc", "2.0")
+				.put("method", oversizedMethod);
+			final int identityBytes = ("notification " + oversizedMethod).getBytes(StandardCharsets.UTF_8).length;
+
+			// when
+			McpProxyTests.this.browserToTarget.tryEmitNext(frame);
+
+			// then: the WARN line stays bounded and the marker quotes the original size
+			awaitLogMessage("notification send failed", 2000);
+			final String logged = firstFormattedMessageContaining("notification send failed");
+			assertThat(logged.length()).isLessThan(2000);
+			assertThat(logged).contains("[truncated: prefix 1024 of " + identityBytes + " bytes]");
+			assertThat(logged).doesNotContain(oversizedMethod);
+		}
+
+		private void awaitLogMessage(final String fragment, final long timeoutMillis) throws InterruptedException {
+			final long deadline = System.currentTimeMillis() + timeoutMillis;
+			while (System.currentTimeMillis() < deadline) {
+				if (firstFormattedMessageContaining(fragment) != null) {
+					return;
+				}
+				Thread.sleep(20);
+			}
+		}
+
+		private String firstFormattedMessageContaining(final String fragment) {
+			return this.logCapture.list.stream()
+				.map(ILoggingEvent::getFormattedMessage)
+				.filter((message) -> message != null && message.contains(fragment))
+				.findFirst()
+				.orElse(null);
 		}
 
 	}
